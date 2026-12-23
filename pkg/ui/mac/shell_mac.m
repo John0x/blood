@@ -1462,6 +1462,82 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     [super mouseDown:e];
 }
 
+- (void)rightMouseDown:(NSEvent *)e {
+    BORROW_SHELL(s, self.shellHandle);
+    if (s && !s->is_panel) {
+        s->pointer_on_sibling = false;
+        double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+        NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+        inbox_push(s, (HostEvent){
+            .kind = 4u,
+            .mods = translate_mods(e.modifierFlags) | (1u << 16),
+            .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+            .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+            .t_ns = shell_now_ns(s),
+        });
+        return;
+    }
+    [super rightMouseDown:e];
+}
+
+- (void)rightMouseUp:(NSEvent *)e {
+    BORROW_SHELL(s, self.shellHandle);
+    if (s && !s->is_panel) {
+        s->pointer_on_sibling = false;
+        double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+        NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+        inbox_push(s, (HostEvent){
+            .kind = 5u,
+            .mods = translate_mods(e.modifierFlags) | (1u << 16),
+            .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+            .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+            .t_ns = shell_now_ns(s),
+        });
+        return;
+    }
+    [super rightMouseUp:e];
+}
+
+- (void)otherMouseDown:(NSEvent *)e {
+    if (e.buttonNumber == 2) {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && !s->is_panel) {
+            s->pointer_on_sibling = false;
+            double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+            NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+            inbox_push(s, (HostEvent){
+                .kind = 4u,
+                .mods = translate_mods(e.modifierFlags) | (2u << 16),
+                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                .t_ns = shell_now_ns(s),
+            });
+            return;
+        }
+    }
+    [super otherMouseDown:e];
+}
+
+- (void)otherMouseUp:(NSEvent *)e {
+    if (e.buttonNumber == 2) {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && !s->is_panel) {
+            s->pointer_on_sibling = false;
+            double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+            NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+            inbox_push(s, (HostEvent){
+                .kind = 5u,
+                .mods = translate_mods(e.modifierFlags) | (2u << 16),
+                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                .t_ns = shell_now_ns(s),
+            });
+            return;
+        }
+    }
+    [super otherMouseUp:e];
+}
+
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_trackingArea) {
@@ -3246,7 +3322,49 @@ static uint64_t blood_ui_poll_impl(
                             });
                         }
                     } else if (t == NSEventTypeRightMouseDown || t == NSEventTypeRightMouseUp || t == NSEventTypeRightMouseDragged) {
-                        bool over_overlay = overlay_active && shell_hit_view(dst, e.locationInWindow) == dst->overlay_metal_view;
+                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
+                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
+                        bool hit_sibling = !over_overlay && has_sibling && hosted_sibling_for_view(dst, hit_v);
+                        if ((over_overlay || (dst->is_panel && !hit_sibling)) && dst->metal_view) {
+                            dst->pointer_on_sibling = false;
+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                            uint32_t kind = (t == NSEventTypeRightMouseDown) ? 4u : ((t == NSEventTypeRightMouseUp) ? 5u : 3u);
+                            uint32_t mods = (kind == 3u) ? 0u : (translate_mods(e.modifierFlags) | (1u << 16));
+                            inbox_push(dst, (HostEvent){
+                                .kind = kind,
+                                .mods = mods,
+                                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                                .t_ns = ts,
+                            });
+                        } else if (t == NSEventTypeRightMouseDragged && !hit_sibling && dst->metal_view) {
+                            dst->pointer_on_sibling = false;
+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                            inbox_push(dst, (HostEvent){ .kind = 3u, .a = (int32_t)lround(pt.x * inv_ui * 16.0), .b = (int32_t)lround(pt.y * inv_ui * 16.0), .t_ns = ts });
+                        }
+                        if (!over_overlay) {
+                            end_shell_borrow(dst);
+                            dst = NULL;
+                            tl_live_poll.in_appkit_send = true;
+                            [NSApp sendEvent:e];
+                            tl_live_poll.in_appkit_send = false;
+                        }
+                    } else if ((t == NSEventTypeOtherMouseDown || t == NSEventTypeOtherMouseUp) && e.buttonNumber == 2) {
+                        NSView *hit_v = (overlay_active || has_sibling) ? shell_hit_view(dst, e.locationInWindow) : nil;
+                        bool over_overlay = overlay_active && hit_v == dst->overlay_metal_view;
+                        bool hit_sibling = !over_overlay && has_sibling && hosted_sibling_for_view(dst, hit_v);
+                        if ((over_overlay || (dst->is_panel && !hit_sibling)) && dst->metal_view) {
+                            dst->pointer_on_sibling = false;
+                            NSPoint pt = [dst->metal_view convertPoint:e.locationInWindow fromView:nil];
+                            uint32_t kind = (t == NSEventTypeOtherMouseDown) ? 4u : 5u;
+                            inbox_push(dst, (HostEvent){
+                                .kind = kind,
+                                .mods = translate_mods(e.modifierFlags) | (2u << 16),
+                                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                                .t_ns = ts,
+                            });
+                        }
                         if (!over_overlay) {
                             end_shell_borrow(dst);
                             dst = NULL;
