@@ -2787,7 +2787,9 @@ miss:;
         CGContextSetAllowsFontSubpixelPositioning(ctx, true);
         CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
     } else {
-        CGContextSetAllowsFontSmoothing(ctx, false);
+        // macOS's own font smoothing: CoreGraphics thickens the outlines as every native app's text.
+        CGContextSetAllowsFontSmoothing(ctx, true);
+        CGContextSetShouldSmoothFonts(ctx, true);
         CGContextSetShouldSubpixelPositionFonts(ctx, true);
         CGContextSetAllowsFontSubpixelPositioning(ctx, true);
         CGContextSetGrayFillColor(ctx, 1.0, 1.0);
