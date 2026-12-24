@@ -4554,6 +4554,14 @@ pub fn Scene.input_serial<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut ap
     pump_input_app(mut w, mut app, mut drv, move pump)
 }
 
+/// `Scene.input` for a press or release of `button`, as a host sends the right and middle ones:
+/// they reach `View.on_input` and never click.
+pub fn Scene.input_button<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, ev: Input, button: ui.Button) {
+    let time_ns = w.now_ns
+    let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0u64, ui.engine.InputMeta { button, time_ns })
+    pump_input_app(mut w, mut app, mut drv, move pump)
+}
+
 /// Sources that can reorder releases supply the same nonzero serial on both
 /// sides of a press, routing dispatched messages and field edits through `draw` and `on`.
 /// An obsolete Up cannot consume a different capture.
