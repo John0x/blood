@@ -1,0 +1,37 @@
+/// `Scene.input_button`: a right press reaches `on_input` and never clicks.
+namespace ui.input_button_tests
+
+@derive(Copy, Eq)
+priv enum Msg { Clicked, Menu }
+
+priv struct App { clicks: u64 = 0u64, menus: u64 = 0u64 }
+
+impl ui.App<Msg> for App {
+    fn draw(_s: App, mut v: ui.View<Msg>) {
+        v.row("row", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 40.0 } }) { mut v =>
+            v.on_click(.Clicked)
+        }
+        v.on_input { move ev =>
+            if ev.kind is .Down { button: .Right, .. } { ui.Reply.Send(.Menu) } else { ui.Reply.Pass }
+        }
+    }
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Clicked => s.clicks += 1u64
+            .Menu => s.menus += 1u64
+        }
+    }
+}
+
+test "a right press reaches on_input and never clicks" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let app = App {}
+        let w = ui.Scene.open<Msg>(64u64, 200.0, 100.0)
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        w.input_button(mut app, .Down { x: 20.0, y: 20.0 }, .Right)
+        w.input_button(mut app, .Up { x: 20.0, y: 20.0 }, .Right)
+        assert app.menus == 1u64
+        assert app.clicks == 0u64
+    }
+}
