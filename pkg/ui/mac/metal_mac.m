@@ -3357,7 +3357,9 @@ miss:;
         CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
         CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0);
     } else {
-        CGContextSetAllowsFontSmoothing(ctx, false);
+        // macOS's own font smoothing: CoreGraphics thickens the outlines as every native app's text.
+        CGContextSetAllowsFontSmoothing(ctx, true);
+        CGContextSetShouldSmoothFonts(ctx, true);
         CGContextSetGrayFillColor(ctx, 1.0, 1.0);
     }
     // The persistent bitmap can be taller than this glyph. Translate the glyph into its top
