@@ -323,3 +323,11 @@ priv fn clamp_logical_pt(v: f32, min_pt: f32) -> u32 {
     let d = clamp_open_dim(v, min_pt)
     if d < 10u64 { 0u32 } else { d.to_u32() }
 }
+
+/// Files let go over a window, `x` and `y` points into it (`Runner.take_drop`).
+@derive(Copy, Eq)
+pub struct FileDrop<WinId> {
+    pub id: WinId
+    pub x: f32
+    pub y: f32
+}

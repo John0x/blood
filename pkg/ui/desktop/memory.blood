@@ -19,6 +19,7 @@ priv struct MemoryDesktopState {
     priv dismissed_notifications: Vec<str>,
     priv notification_clicks: Vec<str>,
     priv clipboard_files: Vec<str>,
+    priv dropped: Vec<str>,
     priv clipboard_png: Option<Vec<u8>>,
     priv clipboard_files_history: Vec<Vec<str>>,
     priv clipboard_png_history: Vec<Vec<u8>>,
@@ -39,6 +40,7 @@ priv fn empty_memory_state() -> MemoryDesktopState {
         dismissed_notifications: [],
         notification_clicks: [],
         clipboard_files: [],
+        dropped: [],
         clipboard_png: .None,
         clipboard_files_history: [],
         clipboard_png_history: [],
@@ -55,6 +57,8 @@ pub service MemoryDesktopCtrl {
     fn push_notification_click(identifier: str)
     /// Sets the file paths returned by `clipboard_read_files` without modifying the PNG slot.
     fn set_clipboard_files(paths: Vec<str>)
+    /// Sets the file paths returned by `dropped_files`.
+    fn set_dropped_files(paths: Vec<str>)
     /// Sets the PNG bytes returned by `clipboard_read_png` without modifying the file-list slot.
     fn set_clipboard_png(png: Option<Vec<u8>>)
     /// Configures a one-shot error returned by the next valid `Host` call.
@@ -112,6 +116,12 @@ pub layer Host.Memory: Host, MemoryDesktopCtrl {
     fn set_clipboard_files(paths: Vec<str>) {
         std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
             st.clipboard_files = paths.clone()
+        })
+    }
+
+    fn set_dropped_files(paths: Vec<str>) {
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            st.dropped = paths.clone()
         })
     }
 
@@ -339,6 +349,20 @@ pub layer Host.Memory: Host, MemoryDesktopCtrl {
                 return
             }
             files = st.clipboard_files.clone()
+        })
+        if injected is .Some(err) { fail err }
+        files
+    }
+
+    fn dropped_files() -> Vec<str> fails { Error } {
+        let injected: Option<Error> = .None
+        let files: Vec<str> = []
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            if st.next_error is .Some(_) {
+                injected = std.mem.take(mut st.next_error)
+                return
+            }
+            files = st.dropped.clone()
         })
         if injected is .Some(err) { fail err }
         files

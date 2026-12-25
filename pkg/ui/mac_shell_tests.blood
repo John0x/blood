@@ -2045,6 +2045,7 @@ test "macOS app-quit UI_QUIT_APP, Dock reopen, window tabbing opt-out, and OpenT
 extern uint32_t ui_shell_test_app_should_terminate(void);
 extern void ui_shell_test_cmd_quit(void);
 extern void ui_shell_test_reopen(bool has_visible);
+extern bool ui_shell_test_drop(uint64_t host, bool files, double x, double y);
 extern bool ui_shell_test_window_should_close(uint64_t host);
 
 static void drain_all(uint64_t h) {
@@ -2168,6 +2169,20 @@ int main(void) {
             }
         }
         if (reopen_n != 1u) return 21;
+
+        // Files dropped on the view arrive once, where they were let go; anything else is refused.
+        if (!ui_shell_test_drop(h, true, 24.0, 10.5)) return 47;
+        if (ui_shell_test_drop(h, false, 24.0, 10.5)) return 48;
+        uint32_t drop_n = 0u;
+        while ((n = blood_ui_poll(h, 0uLL, evs, 64uLL)) > 0uLL) {
+            for (uint64_t i = 0u; i < n; i++) {
+                if (evs[i].kind == UI_EV_DROP) {
+                    drop_n++;
+                    if (evs[i].a != 24 * 16 || evs[i].b != 168) return 49;
+                }
+            }
+        }
+        if (drop_n != 1u) return 50;
 
         // OpenType feature syntax and slot validation.
         if (!set_feats(hh, 0uLL, "calt, liga, -dlig, ss01=1")) return 22;

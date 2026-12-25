@@ -716,6 +716,11 @@ static void test_clipboard_files_and_png(void) {
         goodRef,
     ];
     CHECK(blood_ui_desktop_clipboard_read_files(&tok, &len) == BLOOD_DESKTOP_OK, "filtered read files ok");
+    uint64_t dropTok = 0;
+    uint64_t dropLen = 0;
+    CHECK(blood_ui_desktop_dropped_files(&dropTok, &dropLen) == BLOOD_DESKTOP_OK, "dropped files ok");
+    CHECK(dropLen == len, "dropped files read like the clipboard's");
+    blood_ui_desktop_result_free(dropTok);
     NSData *filtered = copy_and_free_token(tok, len);
     NSString *filteredStr = [[NSString alloc] initWithData:filtered encoding:NSUTF8StringEncoding];
     CHECK([filteredStr isEqualToString:@"/tmp/resolved.txt"], "filtered read keeps only resolved file URL");

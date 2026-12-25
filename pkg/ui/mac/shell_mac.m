@@ -1540,6 +1540,36 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     [super otherMouseUp:e];
 }
 
+// Files dragged in from another app are taken anywhere on the view; their paths stay on the drag
+// pasteboard for the app to read once UI_EV_DROP arrives.
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info {
+    NSDictionary *files_only = @{ NSPasteboardURLReadingFileURLsOnlyKey: @YES };
+    BOOL files = [info.draggingPasteboard canReadObjectForClasses:@[[NSURL class]] options:files_only];
+    return files ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self draggingEntered:info]; }
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    if ([self draggingEntered:info] == NSDragOperationNone) return NO;
+    bool pushed = false;
+    {
+        BORROW_SHELL(s, self.shellHandle);
+        if (s && !ui_shell_core_is_closing(&s->core)) {
+            double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+            NSPoint pt = [self convertPoint:info.draggingLocation fromView:nil];
+            pushed = inbox_push(s, (HostEvent){
+                .kind = UI_EV_DROP,
+                .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+                .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+                .t_ns = shell_now_ns(s),
+            });
+        }
+    }
+    if (pushed) post_wakeup_event();
+    return pushed;
+}
+
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_trackingArea) {
@@ -2699,6 +2729,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
         mv.wantsLayer = YES;
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         [root addSubview:mv];
 
         s->window = win;
@@ -5261,6 +5292,7 @@ bool ui_shell_test_window_should_close(uint64_t host);
 uint32_t ui_shell_test_app_should_terminate(void);
 void ui_shell_test_cmd_quit(void);
 void ui_shell_test_reopen(bool has_visible);
+bool ui_shell_test_drop(uint64_t host, bool files, double x, double y);
 bool ui_shell_test_async_wakes(void);
 bool ui_shell_test_icon_ready_wake(void);
 bool ui_shell_test_ime_repeat(void);
@@ -5415,6 +5447,38 @@ void ui_shell_test_reopen(bool has_visible) {
     @autoreleasepool {
         UiAppDelegate *del = g_app_delegate ? g_app_delegate : [[UiAppDelegate alloc] init];
         (void)[del applicationShouldHandleReopen:NSApp hasVisibleWindows:(has_visible ? YES : NO)];
+    }
+}
+
+// A drag as AppKit hands it to the view, with what it carries on a pasteboard of its own.
+@interface UiTestDrag : NSObject
+@property (nonatomic, strong) NSPasteboard *draggingPasteboard;
+@property (nonatomic, assign) NSPoint draggingLocation;
+@end
+@implementation UiTestDrag
+@end
+
+// Drops a file (or, without `files`, a string) `x`, `y` points into the window's view.
+bool ui_shell_test_drop(uint64_t host, bool files, double x, double y) {
+    @autoreleasepool {
+        UiMetalView *view = nil;
+        {
+            BORROW_SHELL(s, host);
+            if (!s || ![s->metal_view isKindOfClass:[UiMetalView class]]) return false;
+            view = (UiMetalView *)s->metal_view;
+        }
+        if (![view.registeredDraggedTypes containsObject:NSPasteboardTypeFileURL]) return false;
+        NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+        [pb clearContents];
+        if (files) [pb writeObjects:@[[NSURL fileURLWithPath:@"/tmp/one.txt"]]];
+        else [pb setString:@"words" forType:NSPasteboardTypeString];
+        UiTestDrag *drag = [[UiTestDrag alloc] init];
+        drag.draggingPasteboard = pb;
+        drag.draggingLocation = [view convertPoint:NSMakePoint(x, y) toView:nil];
+        id<NSDraggingInfo> info = (id<NSDraggingInfo>)(id)drag;
+        bool taken = [view draggingEntered:info] == NSDragOperationCopy && [view performDragOperation:info];
+        [pb releaseGlobally];
+        return taken;
     }
 }
 

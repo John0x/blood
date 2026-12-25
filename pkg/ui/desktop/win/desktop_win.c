@@ -1122,6 +1122,15 @@ static int32_t desktop_parse_dropfiles_ansi(const uint8_t *payload, size_t avail
     return BLOOD_DESKTOP_OK;
 }
 
+int32_t blood_ui_desktop_dropped_files(uint64_t *out_token, uint64_t *out_len) {
+    if (out_token == NULL || out_len == NULL || out_token == out_len) {
+        return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    }
+    *out_token = 0u;
+    *out_len = 0u;
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+}
+
 int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out_len) {
     if (out_token == NULL || out_len == NULL || out_token == out_len) {
         return BLOOD_DESKTOP_ERR_INVALID_ARG;
