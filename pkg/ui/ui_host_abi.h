@@ -89,6 +89,9 @@
 #define UI_ALERT_FLAGS_MASK          (UI_ALERT_STYLE_MASK | UI_ALERT_DESTRUCTIVE | UI_ALERT_REPLACE)
 #define UI_ALERT_MAX_TEXT_BYTES      4096uLL
 #define UI_ALERT_MAX_BUTTON_BYTES    256uLL
+// Files dropped on the window from another app (macOS): a, b = where, in 1/16 pt like UI_EV_DOWN.
+// The paths stay on the drag pasteboard (ui.desktop.dropped_files). Matches ui.EV_DROP.
+#define UI_EV_DROP        22u
 // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
 // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
 // commit came from OS key auto-repeat; the two flags are never combined.

@@ -378,6 +378,7 @@ pub struct Runner<WinId, Msg> {
     priv headless_scale: ui.BackingScale = ui.BackingScale.Retina2x
     priv quit_flag: bool = false
     priv quit_req: bool = false
+    priv drop: Option<ui.app.FileDrop<WinId>> = .None
     priv wake_now_flag: bool = false
     priv had_any_window: bool = false
     priv degraded_fd: bool = false
@@ -585,6 +586,14 @@ pub fn Runner.request_quit<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) { r.qui
 
 @budget(max_heap_allocs: 0)
 pub fn Runner.quit_requested<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> bool { r.quit_req }
+
+/// The files dropped on a window during the last turn, once: `ui.desktop.dropped_files` reads their
+/// paths, until the next drag starts. macOS only so far.
+pub fn Runner.take_drop<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> Option<ui.app.FileDrop<WinId>> {
+    let drop = r.drop
+    r.drop = .None
+    drop
+}
 
 @budget(max_heap_allocs: 0)
 priv fn has_open_host<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> bool {
@@ -1945,6 +1954,10 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
                     }
                 }
             }
+            continue
+        }
+        if ev.kind == ui.EV_DROP {
+            r.drop = .Some(ui.app.FileDrop<WinId> { id: r.live[ix].id, x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0 })
             continue
         }
         if ev.kind != ui.engine.EV_TICK && ev.t_ns == 0u64 && r.live[ix].sh.is_open() && r.host_clock_ns > 0u64 && !has_older_pending_tick(r, seq, r.host_clock_ns) {

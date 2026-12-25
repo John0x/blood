@@ -204,6 +204,13 @@ static NSPasteboard *desktop_pasteboard(void) {
     return [NSPasteboard generalPasteboard];
 }
 
+static NSPasteboard *desktop_drag_pasteboard(void) {
+#ifdef BLOOD_UI_DESKTOP_TESTING
+    if (g_test_use_pasteboard) return (NSPasteboard *)g_test_pasteboard;
+#endif
+    return [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+}
+
 /* Must run exclusively on the main queue/thread. */
 static BOOL desktop_open_url_on_main(NSURL *url) {
 #ifdef BLOOD_UI_DESKTOP_TESTING
@@ -1448,7 +1455,7 @@ void blood_ui_desktop_test_reset(void) {
 
 /* ---- Clipboard file URLs & PNG images ---- */
 
-int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out_len) {
+static int32_t desktop_read_files(NSPasteboard *(*pasteboard)(void), uint64_t *out_token, uint64_t *out_len) {
     if (out_token == NULL || out_len == NULL || out_token == out_len) return BLOOD_DESKTOP_ERR_INVALID_ARG;
     *out_token = 0;
     *out_len = 0;
@@ -1464,7 +1471,7 @@ int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out
                 NSMutableData *buf = nil;
                 NSMutableData *encoded = nil;
                 @try {
-                    NSPasteboard *pb = desktop_pasteboard();
+                    NSPasteboard *pb = pasteboard();
                     if (pb == nil) {
                         status = BLOOD_DESKTOP_ERR_FAILED;
                         return;
@@ -1509,6 +1516,14 @@ int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out
         *out_len = total_len;
         return status;
     }
+}
+
+int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out_len) {
+    return desktop_read_files(desktop_pasteboard, out_token, out_len);
+}
+
+int32_t blood_ui_desktop_dropped_files(uint64_t *out_token, uint64_t *out_len) {
+    return desktop_read_files(desktop_drag_pasteboard, out_token, out_len);
 }
 
 int32_t blood_ui_desktop_clipboard_write_files(const uint8_t *paths_nul, uint64_t paths_nul_len) {

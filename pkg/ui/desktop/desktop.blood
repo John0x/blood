@@ -103,6 +103,8 @@ pub service Host {
     fn poll_notification_click() -> Option<str> fails { Error }
     /// Reads file paths from the system clipboard. Returns empty when no file URLs are present.
     fn clipboard_read_files() -> Vec<str> fails { Error }
+    /// The paths of the files last dropped on a window (`ui.app.Runner.take_drop`; macOS only).
+    fn dropped_files() -> Vec<str> fails { Error }
     /// Writes a non-empty list of file paths to the system clipboard, replacing prior contents.
     fn clipboard_write_files(paths: [str]) fails { Error }
     /// Reads PNG bytes from the system clipboard (converting TIFF on macOS), or `.None` when absent.
@@ -154,6 +156,11 @@ pub fn poll_notification_click() -> Option<str> needs { Host } fails { Error } {
 /// Reads file paths from the system clipboard through the active `Host`.
 pub fn clipboard_read_files() -> Vec<str> needs { Host } fails { Error } {
     Host.clipboard_read_files()?
+}
+
+/// The paths of the files last dropped on a window, through the active `Host`.
+pub fn dropped_files() -> Vec<str> needs { Host } fails { Error } {
+    Host.dropped_files()?
 }
 
 /// Writes a non-empty list of file paths to the system clipboard through the active `Host`.

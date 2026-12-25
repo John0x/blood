@@ -110,6 +110,11 @@ priv fn alert_flags(alert: ui.Alert) -> u64 {
     bits
 }
 
+/// Files dropped on the window from another app (`UI_EV_DROP` in `ui_host_abi.h`; macOS): `a`, `b`
+/// are where, in 1/16 pt. `ui.app.Runner.take_drop` hands it over; `ui.desktop.dropped_files` has
+/// the paths.
+pub const EV_DROP: u32 = 22u32
+
 /// Generic haptic patterns (`UI_HAPTIC_*` in `ui_host_abi.h`).
 pub const HAPTIC_ALIGNMENT: u32 = 0u32
 pub const HAPTIC_LEVEL_CHANGE: u32 = 1u32

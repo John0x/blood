@@ -81,6 +81,9 @@ pub extern service DesktopSys {
         "blood_ui_desktop_clipboard_read_files"
 
     @target(os = "macos", os = "linux", os = "windows")
+    fn dropped_files(mut out_token: u64, mut out_len: u64) -> i32 = "blood_ui_desktop_dropped_files"
+
+    @target(os = "macos", os = "linux", os = "windows")
     fn clipboard_write_files(paths_nul: [u8]) -> i32 = "blood_ui_desktop_clipboard_write_files"
 
     @target(os = "macos", os = "linux", os = "windows")
@@ -317,6 +320,18 @@ pub layer Host.Live: Host needs { DesktopSys } {
         if rc != DESKTOP_OK { fail status_to_error(rc) }
         if n == 0u64 { return [] }
         let buf: Vec<u8> = copy_result_bytes(token, n, MAX_CLIPBOARD_FILES_BYTES, "clipboard file list")?
+        decode_nul_paths(buf)?
+    }
+
+    fn dropped_files() -> Vec<str> fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let token: u64 = 0u64
+        let n: u64 = 0u64
+        let rc: i32 = DesktopSys.dropped_files(mut token, mut n)
+        defer DesktopSys.result_free(token)
+        if rc != DESKTOP_OK { fail status_to_error(rc) }
+        if n == 0u64 { return [] }
+        let buf: Vec<u8> = copy_result_bytes(token, n, MAX_CLIPBOARD_FILES_BYTES, "dropped file list")?
         decode_nul_paths(buf)?
     }
 
