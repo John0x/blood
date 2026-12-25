@@ -1,0 +1,70 @@
+/// `View.text_caret`: an app's own editor turns the platform's text input on, as a `field` does.
+namespace ui.text_caret_tests
+
+@derive(Eq)
+priv enum Msg { Typed { text: str, base: Option<ui.KeyIn>, opt: bool } }
+
+priv struct App { marked: bool = true, typed: str = "", base: Option<ui.KeyIn> = .None, opt: bool = false }
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("editor", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 40.0 } }) { mut v =>
+                v.rect("caret", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 16.0 } })
+                if s.marked { v.text_caret() }
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Down { .. } => ui.Reply.Take
+                    .Text { text } => ui.Reply.Send(.Typed { text: text.clone(), base: ev.base, opt: ev.mods.opt })
+                    _ => ui.Reply.Pass
+                }
+            }
+            v.button("other", "Other", .Typed { text: "", base: .None, opt: false })
+        }
+    }
+    fn on(mut s: App, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Typed { text, base, opt } => {
+                s.typed.push(text)
+                s.base = base
+                s.opt = opt
+            }
+        }
+    }
+}
+
+test "the caret of the editor with the keyboard takes text; Option-typed text names its key" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let app = App {}
+        let w = ui.Scene.open<Msg>(64u64, 200.0, 100.0)
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        assert !w.takes_text()
+        w.input(mut app, .Down { x: 20.0, y: 20.0 })
+        w.input(mut app, .Up { x: 20.0, y: 20.0 })
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        assert w.takes_text() && w.slab.shown.ime_cursor.w == 2.0
+
+        w.input_option_text(mut app, "¡", 49u32)
+        assert app.typed == "¡" && app.opt && app.base == .Some(.Char { ch: 49u32 })
+        w.input(mut app, .Commit { text: "a" })
+        assert app.typed == "¡a" && !app.opt && app.base == .None
+
+        w.input(mut app, .Focus { id: ui.key("root").child("other") })
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        assert !w.takes_text()
+    }
+}
+
+test "an editor that marks no caret keeps getting keys" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        let app = App { marked: false }
+        let w = ui.Scene.open<Msg>(64u64, 200.0, 100.0)
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        w.input(mut app, .Focus { id: ui.key("root").child("editor") })
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        assert !w.takes_text()
+    }
+}

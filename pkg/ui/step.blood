@@ -1759,6 +1759,8 @@ pub struct InputMeta {
     text_scalar: u32 = 0u32
     repeat: bool = false
     from_text: bool = false
+    /// The scalar the key of an Option-typed commit types without modifiers; 0 for none.
+    base: u32 = 0u32
 }
 
 priv fn default_input_meta(ev: ui.Input, now_ns: u64) -> InputMeta {
@@ -2657,7 +2659,7 @@ fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<
             if !text.is_empty() && focused_input_target(w) is .Some((tgt, rect)) {
                 w.input_stashed = .Some(clone_input(ev))
                 let meta = d.input_meta
-                return start_probe(mut d, mut w, tgt.owner.key, .CommitText { key: tgt.owner.key }, make_focus_ev(.Text { text: text.clone() }, rect, meta.mods, meta.time_ns))
+                return start_probe(mut d, mut w, tgt.owner.key, .CommitText { key: tgt.owner.key }, ui.InputEvent { base: if meta.base != 0u32 { .Some(.Char { ch: meta.base }) } else { .None }, ..make_focus_ev(.Text { text: text.clone() }, rect, meta.mods, meta.time_ns) })
             }
             let plan = ui.input_begin(mut w, ev, d.input_serial)
             return apply_input_plan(mut d, mut w, move plan)
@@ -4561,6 +4563,18 @@ pub fn Scene.input_button<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut ap
     let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, ev, 0u64, ui.engine.InputMeta { button, time_ns })
     pump_input_app(mut w, mut app, mut drv, move pump)
 }
+
+/// `Scene.input` for `text` typed by Option and the key that types `base` alone, as a host sends it
+/// while `Scene.takes_text`.
+pub fn Scene.input_option_text<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, text: str, base: u32) {
+    let time_ns = w.now_ns
+    let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, .Commit { text: text.clone() }, 0u64, ui.engine.InputMeta { mods: ui.Mods { opt: true }, time_ns, base })
+    pump_input_app(mut w, mut app, mut drv, move pump)
+}
+
+/// Whether the platform's text input is on: a `field` or a `View.text_caret` has the keyboard. While
+/// it's off, macOS sends Option chords and dead keys as keys instead of the text they type.
+pub fn Scene.takes_text<Msg>(w: Scene<Msg>) -> bool { w.slab.shown.ime_cursor.active != 0u32 }
 
 /// Sources that can reorder releases supply the same nonzero serial on both
 /// sides of a press, routing dispatched messages and field edits through `draw` and `on`.
