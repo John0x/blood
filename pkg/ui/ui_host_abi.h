@@ -93,6 +93,11 @@
 // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
 // commit came from OS key auto-repeat; the two flags are never combined.
 #define UI_COMMIT_COMPOSED 1u
+// Set on an uncomposed commit typed with Option held (macOS); the bits from UI_COMMIT_BASE_SHIFT up
+// are the scalar that key types without modifiers, so an app's own editor can tell Option+1 from
+// the character it types. Matches COMMIT_OPTION / COMMIT_BASE_SHIFT in pkg/ui/window/core.blood.
+#define UI_COMMIT_OPTION 4u
+#define UI_COMMIT_BASE_SHIFT 8u
 // EV_QUIT (kind == 10) mods bit set for app-level termination (Cmd+Q, Quit menu item, Dock Quit,
 // AppleEvent, or OS logout/shutdown); 0u means single-window close; a == 0. Matches ui.QUIT_APP
 // in pkg/ui/host/abi.blood.

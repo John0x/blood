@@ -1138,6 +1138,7 @@ priv fn clone_input_event(ev: ui.InputEvent) -> ui.InputEvent {
         rect: ev.rect
         mods: ev.mods
         time_ns: ev.time_ns
+        base: ev.base
     }
 }
 
@@ -1774,6 +1775,17 @@ pub struct InputEvent {
     pub rect: ui.Rect
     pub mods: ui.Mods
     pub time_ns: u64
+    /// For `.Text` typed with Option held (macOS): the key without its modifiers, so a chord like
+    /// Option+1 can be told from the character it types.
+    pub base: Option<ui.KeyIn> = .None
+}
+
+/// Marks the node just closed as where typed text goes: the caret an app draws for its own editor,
+/// or the editor's `on_input` node itself. While the node with the keyboard is this one or holds it,
+/// the platform's text input is on, as for a `field`: Option characters, dead keys and input methods
+/// arrive as `.Text` and `.Composing`, and the candidate window opens here. The last one declared wins.
+pub fn View.text_caret<Msg>(mut v: ui.View<Msg>) {
+    let _ = ui.engine.mark_text_caret_last(mut v)
 }
 
 /// One `ui.InputKind` event flag selectable in `ui.InputMask`.
@@ -2079,6 +2091,7 @@ pub struct InputRequest {
 priv enum MarkKind {
     Draggable
     InputHandler
+    TextCaret
     Flag(u8)
 }
 
@@ -2105,6 +2118,7 @@ priv fn has_node_mark(d: ui.engine.Decl, node: u64, kind: MarkKind) -> bool {
         let matched = match kind {
             .Draggable => d.marks[i].draggable
             .InputHandler => d.marks[i].input_mask != 0u16
+            .TextCaret => d.marks[i].text_caret
             .Flag(mask) => (d.marks[i].flags & mask) != 0u8
         }
         if matched { return true }
@@ -2212,6 +2226,19 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>, mask: ui.InputMask) -> bool {
         node, input_mask: bits, flags: 0u8, value_at: 0u32, value_len: 0u32,
     })
     v.decl.has_routes = true
+    v.memo_edit(ix)
+    true
+}
+
+/// Marks the last closed node in `v` as the caret of the app's own editor (`View.text_caret`).
+pub fn mark_text_caret_last<Msg>(mut v: ui.View<Msg>) -> bool {
+    if v.last_closed == ui.NO_NODE { return false }
+    let node = v.last_closed
+    let ix = node.to_u64()
+    if ix < v.msg_floor || ix >= v.decl.len() { return false }
+    if !has_node_mark(v.decl, ix, .TextCaret) {
+        insert_mark_sorted(mut v.decl, ui.engine.Mark { node, text_caret: true, flags: 0u8, value_at: 0u32, value_len: 0u32 })
+    }
     v.memo_edit(ix)
     true
 }
@@ -3303,6 +3330,7 @@ pub struct Mark {
     pub input_mask: u16 = 0u16
     pub right_click: Option<u32> = .None
     pub extra: u8 = 0u8
+    text_caret: bool = false
     flags: u8
     value_at: u32
     value_len: u32

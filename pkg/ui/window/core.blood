@@ -26,6 +26,10 @@ pub const EV_COMMIT: u32 = 16u32
 pub const EV_A11Y_ACTION: u32 = 17u32
 /// Key released: `mods` = modifier bits, `a` = named `HOST_KEY_*` or lowercase unshifted scalar (0 if none), `b` = raw hardware key code.
 pub const EV_KEY_UP: u32 = 18u32
+/// `EV_COMMIT` `mods` bit set when Option was held for the key that typed the text (macOS); bits
+/// 8 and up then carry the scalar that key types without modifiers.
+pub const COMMIT_OPTION: u32 = 4u32
+pub const COMMIT_BASE_SHIFT: u32 = 8u32
 /// `EV_COMMIT` `mods` bit set when active marked/preedit text preceded the commit.
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).
@@ -80,6 +84,8 @@ priv fn input_meta_from_host(ev: HostEvent, now_ns: u64) -> InputMeta {
     } else if ev.kind == EV_TEXT {
         let scalar: u32 = if ev.b > 0 { ev.b.to_u32() } else { 0u32 }
         InputMeta { mods: mac_mods(ev.mods), time_ns, text_scalar: scalar, repeat: (ev.mods & MOD_REPEAT) != 0u32, from_text: true }
+    } else if ev.kind == EV_COMMIT && (ev.mods & COMMIT_OPTION) != 0u32 {
+        InputMeta { mods: ui.Mods { opt: true }, time_ns, base: ev.mods >> COMMIT_BASE_SHIFT }
     } else {
         // Note: EV_PREEDIT, EV_COMMIT, and EV_A11Y_ACTION repurpose `ev.mods` (not modifier keys).
         InputMeta { time_ns }

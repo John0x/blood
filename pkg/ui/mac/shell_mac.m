@@ -214,6 +214,8 @@ typedef struct MacShell {
     bool               ime_in_key;
     bool               ime_had_preedit;
     bool               ime_key_repeat;
+    // The unmodified scalar of the Option chord inside interpretKeyEvents:; 0 for none.
+    uint32_t           ime_key_base;
 
     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
     uint32_t           paint_n;
@@ -1780,6 +1782,7 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     bool had_preedit = s->ime_preedit.len > 0u;
     bool composed = had_preedit || s->ime_had_preedit;
     bool repeat = s->ime_in_key && s->ime_key_repeat && !composed;
+    uint32_t base = s->ime_in_key && !composed ? s->ime_key_base : 0u;
     if (raw_len > 0u) {
         uint32_t queued = ui_ime_commit_queue_push(&s->ime_commits, utf8, raw_len);
         if (queued > 0u) {
@@ -1799,7 +1802,8 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
                     pushed = true;
                 }
                 uint32_t mods = (composed ? UI_COMMIT_COMPOSED : 0u)
-                              | (repeat ? UI_MOD_REPEAT : 0u);
+                              | (repeat ? UI_MOD_REPEAT : 0u)
+                              | (base != 0u ? (UI_COMMIT_OPTION | (base << UI_COMMIT_BASE_SHIFT)) : 0u);
                 if (inbox_push_locked(s, (HostEvent){
                     .kind = UI_EV_COMMIT,
                     .mods = mods,
@@ -1817,6 +1821,7 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
                     }
                     s->ime_had_preedit = false;
                     s->ime_key_repeat = false;
+                    s->ime_key_base = 0u;
                 } else {
                     ui_ime_commit_queue_unpush(&s->ime_commits);
                 }
@@ -1825,6 +1830,7 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     } else {
         s->ime_had_preedit = false;
         s->ime_key_repeat = false;
+        s->ime_key_base = 0u;
         if (had_preedit) {
             ui_ime_buf_clear(&s->ime_preedit);
             s->ime_preedit_sel_start = 0u;
@@ -3783,6 +3789,7 @@ static uint64_t blood_ui_poll_impl(
                                 dst->ime_in_key = true;
                                 dst->ime_had_preedit = dst->ime_preedit.len > 0u;
                                 dst->ime_key_repeat = (e.isARepeat == YES);
+                                dst->ime_key_base = (mods & 4u) != 0u ? first_scalar([e charactersByApplyingModifiers:0]) : 0u;
                             }
                             pthread_mutex_unlock(&dst->mu);
                             if (ime_on) {
@@ -3799,6 +3806,7 @@ static uint64_t blood_ui_poll_impl(
                                     dst->ime_in_key = false;
                                     dst->ime_had_preedit = false;
                                     dst->ime_key_repeat = false;
+                                    dst->ime_key_base = 0u;
                                     pthread_mutex_unlock(&dst->mu);
                                 }
                             }
