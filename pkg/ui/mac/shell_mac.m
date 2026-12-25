@@ -199,6 +199,8 @@ typedef struct MacShell {
     bool               ime_in_key;
     bool               ime_had_preedit;
     bool               ime_key_repeat;
+    // The unmodified scalar of the Option chord inside interpretKeyEvents:; 0 for none.
+    uint32_t           ime_key_base;
 
     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
     uint32_t           paint_n;
@@ -1727,8 +1729,10 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     bool pushed = false;
     bool composed = s->ime_preedit_len > 0u || s->ime_had_preedit;
     bool repeat = s->ime_in_key && s->ime_key_repeat && !composed;
+    uint32_t base = s->ime_in_key && !composed ? s->ime_key_base : 0u;
     s->ime_had_preedit = false;
     s->ime_key_repeat = false;
+    s->ime_key_base = 0u;
     bool had_preedit = s->ime_preedit_len > 0u;
     if (had_preedit) {
         s->ime_preedit_len = 0u;
@@ -1756,7 +1760,8 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
                 }
                 if (inbox_push_locked(s, (HostEvent){
                     .kind = UI_EV_COMMIT,
-                    .mods = (composed ? UI_COMMIT_COMPOSED : 0u) | (repeat ? UI_MOD_REPEAT : 0u),
+                    .mods = (composed ? UI_COMMIT_COMPOSED : 0u) | (repeat ? UI_MOD_REPEAT : 0u)
+                        | (base != 0u ? (UI_COMMIT_OPTION | (base << UI_COMMIT_BASE_SHIFT)) : 0u),
                     .a = (int32_t)queued,
                     .b = (int32_t)scalar,
                     .t_ns = ts,
@@ -3417,6 +3422,7 @@ static uint64_t blood_ui_poll_impl(
                                 dst->ime_in_key = true;
                                 dst->ime_had_preedit = dst->ime_preedit_len > 0u;
                                 dst->ime_key_repeat = (e.isARepeat == YES);
+                                dst->ime_key_base = (mods & 4u) != 0u ? first_scalar([e charactersByApplyingModifiers:0]) : 0u;
                             }
                             pthread_mutex_unlock(&dst->mu);
                             if (ime_on) {
@@ -3433,6 +3439,7 @@ static uint64_t blood_ui_poll_impl(
                                     dst->ime_in_key = false;
                                     dst->ime_had_preedit = false;
                                     dst->ime_key_repeat = false;
+                                    dst->ime_key_base = 0u;
                                     pthread_mutex_unlock(&dst->mu);
                                 }
                             }

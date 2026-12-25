@@ -1133,6 +1133,7 @@ priv fn clone_input_event(ev: ui.InputEvent) -> ui.InputEvent {
         rect: ev.rect
         mods: ev.mods
         time_ns: ev.time_ns
+        base: ev.base
     }
 }
 
@@ -1730,6 +1731,17 @@ pub struct InputEvent {
     pub rect: ui.Rect
     pub mods: ui.Mods
     pub time_ns: u64
+    /// For `.Text` typed with Option held (macOS): the key without its modifiers, so a chord like
+    /// Option+1 can be told from the character it types.
+    pub base: Option<ui.KeyIn> = .None
+}
+
+/// Marks the node just closed as where typed text goes: the caret an app draws for its own editor,
+/// or the editor's `on_input` node itself. While the node with the keyboard is this one or holds it,
+/// the platform's text input is on, as for a `field`: Option characters, dead keys and input methods
+/// arrive as `.Text` and `.Composing`, and the candidate window opens here. The last one declared wins.
+pub fn View.text_caret<Msg>(mut v: ui.View<Msg>) {
+    let _ = ui.engine.mark_text_caret_last(mut v)
 }
 
 /// Attaches a raw input handler to the node just closed in the current `View.scope`, containers
@@ -1958,19 +1970,38 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
     let ix = node.to_u64()
     if ix < v.msg_floor || ix >= v.decl.len() { return false }
     if v.decl.kind[ix] is ui.engine.Kind.Scroll || v.decl.id[ix].is_none() { return false }
+    insert_mark(mut v, node, false)
+    v.decl.has_routes = true
+    v.memo_edit(ix)
+    true
+}
+
+/// Marks the last closed node in `v` as the caret of the app's own editor (`View.text_caret`).
+pub fn mark_text_caret_last<Msg>(mut v: ui.View<Msg>) -> bool {
+    if v.last_closed == ui.NO_NODE { return false }
+    let node = v.last_closed
+    let ix = node.to_u64()
+    if ix < v.msg_floor || ix >= v.decl.len() { return false }
+    insert_mark(mut v, node, true)
+    v.memo_edit(ix)
+    true
+}
+
+/// Adds `node`'s input-handler mark, or its text-caret one, in node order, once.
+priv fn insert_mark<Msg>(mut v: ui.View<Msg>, node: u32, caret: bool) {
     let n = v.decl.marks.len()
     let pos = mark_lower_bound(v.decl, node)
     let already = false
     loop {
         if pos >= n || v.decl.marks[pos].node != node { break () }
-        if v.decl.marks[pos].input_handler {
+        if (if caret { v.decl.marks[pos].text_caret } else { v.decl.marks[pos].input_handler }) {
             already = true
             break ()
         }
         pos = pos + 1u64
     }
     if !already {
-        let fresh = ui.engine.Mark { node, input_handler: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }
+        let fresh = ui.engine.Mark { node, input_handler: !caret, text_caret: caret, flags: 0u8, value_at: 0u32, value_len: 0u32 }
         v.decl.marks.push(fresh)
         let k = n
         loop {
@@ -1980,9 +2011,6 @@ pub fn mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool {
         }
         v.decl.marks[pos] = fresh
     }
-    v.decl.has_routes = true
-    v.memo_edit(ix)
-    true
 }
 
 /// Internal hook called by `@inline` container helpers during a probe draw (`v.is_probe`).
@@ -3005,6 +3033,7 @@ pub struct Mark {
     decorative: bool = false
     draggable: bool = false
     input_handler: bool = false
+    text_caret: bool = false
     flags: u8
     value_at: u32
     value_len: u32
