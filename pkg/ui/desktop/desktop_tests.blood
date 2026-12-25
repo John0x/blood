@@ -513,6 +513,15 @@ test "Host.Memory notification click queue preserves FIFO and drops oldest on ov
     }
 }
 
+test "Host.Memory hands over dropped files beside the clipboard's" {
+    provide { ui.desktop.Host.Memory } {
+        assert ui.desktop.dropped_files()?.is_empty()
+        ui.desktop.MemoryDesktopCtrl.set_dropped_files(["/tmp/one.txt", "/tmp/two.png"])
+        assert ui.desktop.dropped_files()? == ["/tmp/one.txt", "/tmp/two.png"]
+        assert ui.desktop.clipboard_read_files()?.is_empty()
+    }
+}
+
 test "Host.Memory clipboard files round-trip, clear PNG, and validate bounds" {
     let nul_s: str = with_byte("/tmp/a", 0u8, "b")
     provide { ui.desktop.Host.Memory } {

@@ -103,6 +103,11 @@ int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out
     return BLOOD_DESKTOP_ERR_UNSUPPORTED;
 }
 
+int32_t blood_ui_desktop_dropped_files(uint64_t *out_token, uint64_t *out_len) {
+    stub_clear_out(out_token, out_len);
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+}
+
 int32_t blood_ui_desktop_clipboard_write_files(const uint8_t *paths_nul, uint64_t paths_nul_len) {
     (void)paths_nul;
     (void)paths_nul_len;

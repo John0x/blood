@@ -508,6 +508,24 @@ test "advance_route enforces ClosePolicy, QuitPolicy, seq routing, FD wakes, and
     }
 }
 
+test "a drop is handed over once, for the window it fell on" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<TWin, TMsg>()
+        defer r.close()
+        let _ = add_headless(mut r, .Main, "M", ui.app.WindowSpec.standard(100.0, 80.0), false)
+        let seq_a = add_headless(mut r, .Aux, "A", ui.app.WindowSpec.standard(100.0, 80.0), false)
+        r.ev_i = 0u64
+        r.ev_n = 0u64
+        r.ev_win.clear()
+        push_ev(mut r, seq_a, ui.EV_DROP, 392i32, 6_000_000u64)
+        assert r.take_drop() is .None
+        let _ = advance_route(mut r)
+        let drop = r.take_drop().get()?
+        assert drop.id == .Aux && drop.x == 24.5 && drop.y == 0.0
+        assert r.take_drop() is .None
+    }
+}
+
 test "QuitPolicy.Ask and LastWindowClosed handle closing the final window" {
     provide { ui.WindowHost } {
         let r_ask = ui.app.Runner.open_headless<TWin, TMsg>()

@@ -171,6 +171,14 @@ int32_t blood_ui_desktop_clipboard_read_files(
     uint64_t *out_len
 );
 
+/* The same for the files last dropped on a window (macOS: the drag pasteboard, which keeps them
+ * until the next drag starts); `BLOOD_DESKTOP_ERR_UNSUPPORTED` elsewhere.
+ */
+int32_t blood_ui_desktop_dropped_files(
+    uint64_t *out_token,
+    uint64_t *out_len
+);
+
 /* Writes a non-empty NUL-separated list of non-empty UTF-8 file paths (aggregate length at most
  * `BLOOD_DESKTOP_MAX_RESULT_BYTES`, each path at most `BLOOD_DESKTOP_MAX_INPUT_BYTES`) to the
  * system clipboard, clearing prior contents.
