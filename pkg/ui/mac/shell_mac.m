@@ -6203,6 +6203,33 @@ bool ui_shell_test_ime_repeat(void) {
             }
         }
 
+        // (d2) Option+1 is typed text that names its key; a plain key after it doesn't.
+        if (ok) {
+            NSEvent *opt = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                modifierFlags:NSEventModifierFlagOption timestamp:[NSProcessInfo processInfo].systemUptime
+                windowNumber:win.windowNumber context:nil characters:@"\u00a1"
+                charactersIgnoringModifiers:@"1" isARepeat:NO keyCode:18];
+            [NSApp postEvent:opt atStart:NO];
+            NSString *plain = [opt charactersByApplyingModifiers:0];
+            uint32_t want = UI_COMMIT_OPTION | (first_scalar(plain) << UI_COMMIT_BASE_SHIFT);
+            len = 0u;
+            ev = (HostEvent){ 0 };
+            if (!ime_repeat_find_commit(h, &ev, bytes, sizeof(bytes), &len) || plain.length == 0u || ev.mods != want) {
+                fprintf(stderr, "ime_repeat failed: option press mods=%u want=%u len=%llu\n",
+                        ev.mods, want, (unsigned long long)len);
+                ok = false;
+            }
+        }
+        if (ok) {
+            len = 0u;
+            ev = (HostEvent){ 0 };
+            if (!ime_repeat_post_key(win, @"j", NO) ||
+                !ime_repeat_find_commit(h, &ev, bytes, sizeof(bytes), &len) || ev.mods != 0u) {
+                fprintf(stderr, "ime_repeat failed: key after option press mods=%u\n", ev.mods);
+                ok = false;
+            }
+        }
+
         // (e) With IME inactive (active == 0), keyDown emits EV_TEXT / EV_KEY directly and sets
         // UI_MOD_REPEAT only on OS auto-repeat events.
         if (ok) {
