@@ -33,6 +33,7 @@ Repository verification scripts, conformance harnesses, fuzzers, release helpers
 
 - `k2-stage2.sh`, `stage-bootstrap-ws.sh` — stage-2 self-hosting verification and bootstrap staging
 - `build-linux-compiler-release.sh`, `build-linux-tarballs.sh`, `build-macos-tarball.sh`, `prepare-almalinux8-sysroot.sh`, `linux-glibc228-compat.c` — compiler and tool release builds
+- `install-fork-macos.sh` — builds this checkout's compiler as a release does and makes it this Mac's default toolchain
 - `release-tarball-lib.sh`, `release-readme.sh` (`release-readme-test.sh`), `check-release-tarball.sh` (`check-release-tarball-test.sh`) — tarball packaging, generated READMEs, and verification
 - `win-release-readme.md`, `win-release-smoke.sh`, `win-release-targets.tsv` — Windows release packaging and smoke tests
 - `stage-compiler-share.sh` (`stage-compiler-share-test.sh`) — stage the `share/` directory and migration metadata for a compiler release
