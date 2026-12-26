@@ -241,10 +241,9 @@ priv fn vb_call_read_only_with(types: Vec<compiler.BirTypeNode>, f: compiler.Bir
 priv fn vb_for_cap_havoc(caps: VbCapMap, op: compiler.BirOp, mut out: Vec<u32>) {
     if !caps.has_mut { return () }
     let m = vb_call_cap_mask(caps, op); if m == 0 { return () }
-    let all = (m & CAP_UNK) != 0
-    for ci: u64 in 0..caps.all.len() {
-        if caps.all[ci].mutates && (all || (ci < 63 && (m & (1u64 << ci)) != 0)) {
-            let r = caps.all[ci].place.root
+    for capture in caps.all {
+        if capture.mutates && capture.reached(m) {
+            let r = capture.place.root
             if !out.contains(r) { out.push(r) }
         }
     }
