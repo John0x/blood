@@ -167,6 +167,32 @@ test "callback after if is: scalar payloads and branch locals" {
     """, 1)?
 }
 
+test "a closure that calls the callback, after one that captured a branch local" {
+    for last in ["apply_cl({ x => x + ask(x) }, 1)", "apply_cl({ x => x + ask(x) + kept }, 1)"] {
+        let trace = run_callback_gate("""
+        priv fn probe(cond: bool, ask: u64 -> u64) -> u64 {
+            let kept: u64 = 1
+            if cond { let n: u64 = 7; let _ = apply_cl({ x => x + n }, 1) }
+            ${last}
+        }
+        """, ".probe")?
+        assert trace.saw_capture
+    }
+}
+
+test "a closure of many captures, after one that captured a branch local" {
+    let lets = std.text.join(["let v${i}: u64 = ${i}" for i in 0..70], "\n")
+    let sum = std.text.join(["v${i}" for i in 0..70], " + ")
+    let trace = run_callback_gate("""
+    priv fn probe(cond: bool) -> u64 {
+        ${lets}
+        if cond { let n: u64 = 7; let _ = apply_cl({ x => x + n }, 1) }
+        apply_cl({ x => x + ${sum} }, 1)
+    }
+    """, ".probe")?
+    assert trace.saw_capture
+}
+
 test "callback after inner-block closure capture without is or Option" {
     assert_post_direct("""
     priv fn probe(cond: bool, look: u64 -> u64) -> u64 {
