@@ -398,11 +398,19 @@ pub fn bir_prior_src_with(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunct
     Option.None
 }
 
-// --- Bitset `VbCapMap` (bits 0..62 = capture id, bit 63 = unknown; zero `local_operands` allocs) ---
+// --- Bitset `VbCapMap` (bits 0..62 = stack closure id, bit 63 = unknown; zero `local_operands` allocs) ---
 
 pub const CAP_UNK: u64 = 1u64 << 63
-pub struct VbCapPlace { place: compiler.BirPlace, mutates: bool }
+/// One place a `MakeStackFn` captures. `bit` stands for that closure: whoever holds it holds all its
+/// captures, so they share a bit, and only the closures count towards the 63 a mask can tell apart.
+pub struct VbCapPlace { place: compiler.BirPlace, mutates: bool, bit: u64 }
 pub struct VbCapMap { all: Vec<VbCapPlace>, has_mut: bool, regs: Vec<u64>, slots: Vec<u64> }
+
+/// The mask bit of the `closure`-th `MakeStackFn` that captures a place (`CAP_UNK` past the 63rd).
+priv fn closure_bit(closure: u64) -> u64 { if closure < 63 { 1u64 << closure } else { CAP_UNK } }
+
+/// Whether a callable with these mask bits may reach this capture.
+pub fn VbCapPlace.reached(capture: VbCapPlace, mask: u64) -> bool { (mask & (capture.bit | CAP_UNK)) != 0 }
 
 priv fn vb_can_hold_closure(types: Vec<compiler.BirTypeNode>, ty: u32, depth: u32) -> bool {
     if depth > 8 || ty.to_u64() >= types.len() { return true }
@@ -513,6 +521,29 @@ priv fn cap_args_deref_mut(op: compiler.BirOp) -> bool {
     } else { false }
 }
 
+/// Whether `ty` is a callable that neither takes nor returns anything that can hold a callable:
+/// calling one can't hand it a closure, nor get one out of it.
+priv fn is_sealed_callable(types: Vec<compiler.BirTypeNode>, ty: u32) -> bool {
+    let idx = ty.to_u64()
+    if idx >= types.len() { return false }
+    match types[idx] {
+        .Closure { params, ret, .. } | .Fn { params, ret } =>
+            !vb_can_hold_closure(types, ret, 0) && !params.any({ p => vb_can_hold_closure(types, p.ty, 0) })
+        _ => false
+    }
+}
+
+/// The slot an atomic, address or raw-slice op names, if it names one.
+priv fn raw_op_slot(op: compiler.BirOp) -> Option<u32> {
+    match op {
+        .AtomicAddr { place, .. } | .RtSliceFromParts { place, .. }
+        | .AtomicLoad { target: .Place { place }, .. } | .AtomicStore { target: .Place { place }, .. }
+        | .AtomicRmw { target: .Place { place }, .. }
+        | .AtomicCmpXchg { target: .Place { place }, .. } => .Some(place.root)
+        _ => .None
+    }
+}
+
 /// Bitmask of captures reachable from a call op (`CAP_UNK` means all captures in `caps.all`).
 priv fn vb_call_cap_mask(caps: VbCapMap, op: compiler.BirOp) -> u64 {
     if caps.all.len() == 0 { return 0 }
@@ -577,7 +608,7 @@ priv struct CaptureFlow {
     priv has_csr: bool
     priv has_mut: bool
     priv changed: bool
-    priv next_capture: u64
+    priv next_closure: u64
     priv regs: Vec<u64>
     priv slots: Vec<u64>
     priv read_buf: Vec<u32>
@@ -622,7 +653,7 @@ priv fn CaptureFlow.new(
         for i in 0..slot_count
     ]
     CaptureFlow {
-        mode, unknown, has_csr, has_mut, changed: false, next_capture: 0,
+        mode, unknown, has_csr, has_mut, changed: false, next_closure: 0,
         regs, slots, read_buf: [], write_buf: [],
     }
 }
@@ -674,6 +705,47 @@ priv fn CaptureFlow.mark_unknown_defs(
     let (def0, def1) = compiler.op_defs(op)
     if def0 is .Some(d) { CaptureFlow.mark_unknown_def(mut flow, reg_hold, d) }
     if def1 is .Some(d) { CaptureFlow.mark_unknown_def(mut flow, reg_hold, d) }
+}
+
+/// Whether the closure in `dst` and every callable it captured are sealed. Its body then can't
+/// hand an incoming callable a local closure, and whoever it's passed to can't reach the incoming
+/// ones: it counts as local alone. (Isolation mode only: its CFG checked the operands' bounds.)
+priv fn CaptureFlow.wraps_sealed(
+    flow: CaptureFlow,
+    types: Vec<compiler.BirTypeNode>,
+    f: compiler.BirFunction,
+    dst: u32,
+    captures: Vec<compiler.BirCallArg>,
+) -> bool {
+    if !is_sealed_callable(types, f.reg_types[dst.to_u64()]) { return false }
+    for arg in captures {
+        let (held, ty) = match arg {
+            .ByPlace { place, .. } => (CaptureFlow.slot_bits(flow, place.root), compiler.place_ty(f, place))
+            .ByValue { reg, .. } => (CaptureFlow.reg_bits(flow, reg), f.reg_types[reg.to_u64()])
+        }
+        if held != 0 && !is_sealed_callable(types, ty) { return false }
+    }
+    true
+}
+
+/// Whether an atomic or raw-memory `op` may move a callable where this walk can't follow it: it
+/// reads one, makes one out of raw memory, or names (or takes the address of) a slot that can
+/// hold one. Foreign code may do anything. An op on plain words alone relays nothing.
+priv fn CaptureFlow.raw_op_relays(
+    mut flow: CaptureFlow,
+    cfg: BirCfg,
+    reg_hold: Vec<bool>,
+    slot_hold: Vec<bool>,
+    inst_index: u64,
+    op: compiler.BirOp,
+) -> bool {
+    if op is .CCall | .HostIo { return true }
+    if raw_op_slot(op) is .Some(slot) && (slot.to_u64() >= slot_hold.len() || slot_hold[slot.to_u64()]) { return true }
+    let (def0, def1) = compiler.op_defs(op)
+    for def in [def0, def1] {
+        if def is .Some(reg) && (reg.to_u64() >= reg_hold.len() || reg_hold[reg.to_u64()]) { return true }
+    }
+    read_union_bits(flow.regs, cfg, inst_index, op, mut flow.read_buf) != 0
 }
 
 priv fn CaptureFlow.broadcast_slots(
@@ -732,28 +804,12 @@ priv fn CaptureFlow.step_call(
     if flow.has_mut {
         match flow.mode {
             .Captures => {
-                if (call_mask & CAP_UNK) != 0 {
-                    for capture in all {
-                        if !capture.mutates { continue }
-                        let root = capture.place.root
-                        let idx = root.to_u64()
-                        if idx < slot_hold.len() && slot_hold[idx] {
-                            CaptureFlow.merge_slot(mut flow, root, CAP_UNK)
-                        }
-                    }
-                } else {
-                    let count = all.len()
-                    let remaining = call_mask
-                    while remaining != 0 {
-                        let ci = remaining.trailing_zeros()
-                        remaining = remaining & (remaining - 1)
-                        if ci >= count { break }
-                        if !all[ci].mutates { continue }
-                        let root = all[ci].place.root
-                        let idx = root.to_u64()
-                        if idx < slot_hold.len() && slot_hold[idx] {
-                            CaptureFlow.merge_slot(mut flow, root, CAP_UNK)
-                        }
+                for capture in all {
+                    if !capture.mutates || !capture.reached(call_mask) { continue }
+                    let root = capture.place.root
+                    let idx = root.to_u64()
+                    if idx < slot_hold.len() && slot_hold[idx] {
+                        CaptureFlow.merge_slot(mut flow, root, CAP_UNK)
                     }
                 }
             }
@@ -785,24 +841,35 @@ priv fn CaptureFlow.step(
     slot_hold: Vec<bool>,
     inst_index: u64,
     op: compiler.BirOp,
+    types: Vec<compiler.BirTypeNode>,
 ) -> CaptureStep {
+    if flow.mode is .Isolation
+        && (op is .AtomicLoad | .AtomicStore | .AtomicRmw | .AtomicCmpXchg || vb_op_field_alias_hazard(op)) {
+        return if CaptureFlow.raw_op_relays(mut flow, cfg, reg_hold, slot_hold, inst_index, op) { .Bail } else { .Continue }
+    }
     match op {
         .MakeStackFn { dst, captures, .. } => {
             let bits: u64 = 0
+            let is_local = false
             for arg in captures {
                 match arg {
                     .ByPlace { place, .. } => {
-                        match flow.mode {
-                            .Captures => {
-                                let ci = flow.next_capture
-                                bits = bits | (if ci < 63 { 1u64 << ci } else { CAP_UNK })
-                                flow.next_capture = ci + 1
-                            }
-                            .Isolation => bits = bits | ISOLATION_LOCAL
-                        }
+                        is_local = true
                         bits = bits | CaptureFlow.slot_bits(flow, place.root)
                     }
                     .ByValue { reg, .. } => bits = bits | CaptureFlow.reg_bits(flow, reg)
+                }
+            }
+            if is_local {
+                match flow.mode {
+                    .Captures => {
+                        bits = bits | closure_bit(flow.next_closure)
+                        flow.next_closure += 1
+                    }
+                    .Isolation => {
+                        let wraps = bits == ISOLATION_INCOMING && CaptureFlow.wraps_sealed(flow, types, f, dst, captures)
+                        bits = if wraps { ISOLATION_LOCAL } else { bits | ISOLATION_LOCAL }
+                    }
                 }
             }
             CaptureFlow.merge_reg(mut flow, dst, bits)
@@ -875,7 +942,7 @@ priv fn CaptureFlow.step(
             return CaptureFlow.store_place(mut flow, f, slot_hold, b, bits)
         }
         .Call | .CallFn | .CCall => {
-            // Non-`RuntimeArg` `CCall` already bailed in isolation via `has_field_alias_hazard`;
+            // Non-`RuntimeArg` `CCall` already bailed in isolation via `raw_op_relays`;
             // `RuntimeArg` (`blood_arg`) rewrites to `BirOp.Call` in `compiler/link/decoded.blood`.
             if CaptureFlow.step_call(mut flow, all, slot_hold, op) is .Bail { return .Bail }
             CaptureFlow.mark_unknown_defs(mut flow, cfg, reg_hold, inst_index, op)
@@ -893,7 +960,6 @@ priv fn CaptureFlow.step(
             CaptureFlow.mark_unknown_defs(mut flow, cfg, reg_hold, inst_index, op)
         }
         .AtomicLoad | .AtomicStore | .AtomicRmw | .AtomicCmpXchg => {
-            if flow.mode is .Isolation { return .Bail }
             CaptureFlow.mark_unknown_defs(mut flow, cfg, reg_hold, inst_index, op)
         }
         _ => {
@@ -911,15 +977,16 @@ priv fn CaptureFlow.run(
     all: Vec<VbCapPlace>,
     reg_hold: Vec<bool>,
     slot_hold: Vec<bool>,
+    types: Vec<compiler.BirTypeNode>,
 ) -> CaptureStep {
     loop {
         flow.changed = false
-        flow.next_capture = 0
+        flow.next_closure = 0
         let inst_index: u64 = 0
         for block in f.blocks {
             for inst in block.insts {
                 let outcome = CaptureFlow.step(
-                    mut flow, f, cfg, all, reg_hold, slot_hold, inst_index, inst.op,
+                    mut flow, f, cfg, all, reg_hold, slot_hold, inst_index, inst.op, types,
                 )
                 if outcome is .Bail { return .Bail }
                 inst_index += 1
@@ -929,10 +996,17 @@ priv fn CaptureFlow.run(
     }
 }
 
+/// Whether `ty`, which can hold a callable, may hold it behind interior mutability.
+priv fn holds_callable_cell(types: Vec<compiler.BirTypeNode>, ty: u32) -> bool {
+    let steps = 64u64
+    vb_ty_may_be_interior_mut(types, ty, .Deep, mut steps)
+}
+
 /// Decide whether bare incoming callable parameters can skip the initial `CAP_UNK` seed.
 /// At entry they cannot hold a `MakeStackFn` of this activation, so keeping them clear is sound
 /// while incoming and local callables stay disjoint (no relay through a call, non-local store,
-/// indirect write, `@interior_mut` slot or register, raw-alias hazard, or callable slice alias).
+/// indirect write, `@interior_mut` slot or register that can hold a callable, raw-memory op that
+/// touches one, or callable slice alias).
 /// Requires a structural CFG with CSR tables: only `build_bir_cfg_structural_cbs` seeds
 /// `@interior_mut` slot and register flags and validates operand bounds up front.
 priv fn CaptureFlow.solve_param_seed(
@@ -944,10 +1018,15 @@ priv fn CaptureFlow.solve_param_seed(
     reg_hold: Vec<bool>,
     slot_hold: Vec<bool>,
 ) -> CaptureParamSeed {
-    if !cfg_has_csr(cfg) || cfg.flags.has_field_alias_hazard || cfg.flags.has_interior_mut_reg {
-        return .Unknown
-    }
+    if !cfg_has_csr(cfg) { return .Unknown }
     let slot_count = f.slots.len()
+    // A shared view of a cell is enough to put a callable into it.
+    if cfg.flags.has_field_alias_hazard {
+        for i in 0..slot_count { if slot_hold[i] && holds_callable_cell(types, f.slots[i].ty) { return .Unknown } }
+    }
+    if cfg.flags.has_interior_mut_reg {
+        for i in 0..f.reg_types.len() { if reg_hold[i] && holds_callable_cell(types, f.reg_types[i]) { return .Unknown } }
+    }
     let has_candidate = for i in 0..slot_count {
         if slot_hold[i] && is_bare_callable_param(types, f.slots[i]) { break true }
     } else { false }
@@ -955,7 +1034,7 @@ priv fn CaptureFlow.solve_param_seed(
     let probe = CaptureFlow.new(
         types, f, cfg, .Isolation, .Unknown, has_mut, reg_hold, slot_hold,
     )
-    match CaptureFlow.run(mut probe, f, cfg, all, reg_hold, slot_hold) {
+    match CaptureFlow.run(mut probe, f, cfg, all, reg_hold, slot_hold, types) {
         .Continue => .Isolated
         .Bail => .Unknown
     }
@@ -967,17 +1046,21 @@ priv fn vb_cap_map_with_defs(
     cfg: BirCfg,
 ) -> VbCapMap {
     let all: Vec<VbCapPlace> = []
+    let closures = 0u64
     for block in f.blocks {
         for inst in block.insts {
             if inst.op is .MakeStackFn { captures, .. } {
+                let seen = all.len()
                 for arg in captures {
                     if arg is .ByPlace { place, convention } {
                         all.push(VbCapPlace {
                             place: place.clone(),
                             mutates: !(convention is .Read),
+                            bit: closure_bit(closures),
                         })
                     }
                 }
+                if all.len() > seen { closures += 1 }
             }
         }
     }
@@ -993,7 +1076,7 @@ priv fn vb_cap_map_with_defs(
     let solved = CaptureFlow.new(
         types, f, cfg, .Captures, param_seed, has_mut, reg_hold, slot_hold,
     )
-    let _ = CaptureFlow.run(mut solved, f, cfg, all, reg_hold, slot_hold)
+    let _ = CaptureFlow.run(mut solved, f, cfg, all, reg_hold, slot_hold, types)
     VbCapMap { all, has_mut, regs: move solved.regs, slots: move solved.slots }
 }
 
