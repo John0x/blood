@@ -1440,7 +1440,7 @@ priv fn fd_queued_or_inflight<WinId, Msg>(r: ui.app.Runner<WinId, Msg>, fd: i32)
 priv fn lookup_fd_msg_idx<WinId, Msg>(r: ui.app.Runner<WinId, Msg>, fd: i32) -> Option<u64> {
     let i: u64 = 0u64
     while i < r.sh.fds.len() {
-        if r.sh.fds[i].fd == fd { return .Some(r.sh.fds[i].msg_idx) }
+        if r.sh.fds[i].fd == fd { return r.sh.fds[i].msg_idx }
         i += 1u64
     }
     .None
@@ -1566,9 +1566,12 @@ priv fn fire_due_shell_timers<WinId, Msg: std.Clone>(mut r: ui.app.Runner<WinId,
                         let step = if skips > max_u64 / interval { max_u64 } else { skips * interval }
                         new_due_ns = std.u64.saturating_add(due, step)
                     }
-                    if !every_queued_or_inflight(r, t) {
-                        let msg = r.sh.msgs[d.msg_idx].clone()
-                        r.pending_shell.push(PendingShell<Msg>.Msg { seq: 0u64, commit: .Every { idx: t, new_due_ns }, msg: move msg })
+                    match d.msg_idx {
+                        .None => r.everies[t].next_due_ns = new_due_ns
+                        .Some(midx) => if !every_queued_or_inflight(r, t) {
+                            let msg = r.sh.msgs[midx].clone()
+                            r.pending_shell.push(PendingShell<Msg>.Msg { seq: 0u64, commit: .Every { idx: t, new_due_ns }, msg: move msg })
+                        }
                     }
                 }
             }
