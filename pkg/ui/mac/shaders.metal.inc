@@ -1011,6 +1011,16 @@ fragment float4 fs_blur(
     return acc;
 }
 
+// The window server blends a window's pixels over what's behind it as they're stored: sRGB-encoded,
+// premultiplied after encoding. The frame is premultiplied in linear light, which for a translucent
+// pixel stores far too much colour (white at 30% as 58%), so re-premultiply each one that way.
+fragment float4 fs_screen(FullscreenVOut in [[stage_in]], float4 drawn [[color(0)]]) {
+    if (drawn.a <= 0.0f || drawn.a >= 1.0f) return drawn;
+    float3 lin = saturate(drawn.rgb / drawn.a);
+    float3 stored = float3(txb_srgb_encode(lin.r), txb_srgb_encode(lin.g), txb_srgb_encode(lin.b)) * drawn.a;
+    return float4(txb_srgb_decode(stored.r), txb_srgb_decode(stored.g), txb_srgb_decode(stored.b), drawn.a);
+}
+
 struct FrostedVOut {
     float4 pos [[position]];
     float2 pt;

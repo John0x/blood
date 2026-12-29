@@ -881,6 +881,13 @@ static bool theme_views_match(NSWindow *window, NSVisualEffectView *vibrancy, NS
     return saw_glass && saw_frost;
 }
 
+static bool has_frost(NSWindow *window, NSVisualEffectMaterial material) {
+    for (NSView *view in window.contentView.subviews) {
+        if ([view isKindOfClass:[NSVisualEffectView class]] && !view.hidden && ((NSVisualEffectView *)view).material == material) return true;
+    }
+    return false;
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -968,6 +975,16 @@ int main(void) {
         if (!theme_views_match(win, vib, NSAppearanceNameAqua, NSAppearanceNameVibrantLight)) return 41;
         if (blood_ui_set_glass(h, &off, 1uLL) != 1uLL) return 42;
         if (!is_appearance(win.appearance, NSAppearanceNameDarkAqua) || !is_appearance(vib.appearance, NSAppearanceNameVibrantDark)) return 43;
+
+        // The popover style swaps the frost's material, both ways.
+        GlassKnobs popover = light_glass;
+        popover.glass_opacity = 0.0f;
+        popover.style = GlassStyle_Popover;
+        if (blood_ui_set_glass(h, &popover, 1uLL) != 1uLL) return 51;
+        if (!has_frost(win, NSVisualEffectMaterialPopover)) return 52;
+        if (blood_ui_set_glass(h, &light_glass, 1uLL) != 1uLL) return 53;
+        if (!has_frost(win, NSVisualEffectMaterialHUDWindow)) return 54;
+        if (blood_ui_set_glass(h, &off, 1uLL) != 1uLL) return 55;
 
         if (blood_ui_set_theme(h, 1uLL) != 1uLL) return 44;
         if (blood_ui_set_glass(h, &light_glass, 1uLL) != 1uLL) return 45;

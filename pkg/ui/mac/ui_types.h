@@ -268,7 +268,7 @@ _Static_assert(offsetof(ClipRect, rect) == 0, "ClipRect.rect: offset");
 _Static_assert(offsetof(ClipRect, radii) == 16, "ClipRect.radii: offset");
 
 typedef uint32_t GlassStyle;
-enum { GlassStyle_Regular = 0, GlassStyle_Clear = 1 };
+enum { GlassStyle_Regular = 0, GlassStyle_Clear = 1, GlassStyle_Popover = 2 };
 _Static_assert(sizeof(GlassStyle) == 4, "GlassStyle: size");
 _Static_assert(_Alignof(GlassStyle) == 4, "GlassStyle: align");
 

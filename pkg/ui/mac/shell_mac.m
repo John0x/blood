@@ -885,7 +885,6 @@ static void apply_glass(MacShell *s) {
     NSRect full = root.bounds;
     if (!s->frost_view && want_frost) {
         NSVisualEffectView *fv = [[NSVisualEffectView alloc] initWithFrame:full];
-        fv.material = NSVisualEffectMaterialHUDWindow;
         fv.blendingMode = NSVisualEffectBlendingModeBehindWindow;
         fv.state = NSVisualEffectStateActive;
         fv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -912,6 +911,7 @@ static void apply_glass(MacShell *s) {
     root.layer.masksToBounds = radius > 0.0;
 
     if (s->frost_view) {
+        s->frost_view.material = k->style == GlassStyle_Popover ? NSVisualEffectMaterialPopover : NSVisualEffectMaterialHUDWindow;
         s->frost_view.alphaValue = fop;
         s->frost_view.hidden = !want_frost;
     }

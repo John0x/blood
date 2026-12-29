@@ -414,7 +414,7 @@ test "FrostUniforms, GlassKnobs and the external slot enums derive one layout fo
     assert h.contains("_Static_assert(_Alignof(FrostUniforms) == 16, \"FrostUniforms: align\");")
     assert h.contains("_Static_assert(sizeof(GlassKnobs) == 28, \"GlassKnobs: size\");")
     assert h.contains("_Static_assert(offsetof(GlassKnobs, style) == 20, \"GlassKnobs.style: offset\");")
-    assert h.contains("enum { GlassStyle_Regular = 0, GlassStyle_Clear = 1 };")
+    assert h.contains("enum { GlassStyle_Regular = 0, GlassStyle_Clear = 1, GlassStyle_Popover = 2 };")
     assert h.contains("enum { GlassAppearance_Dark = 0, GlassAppearance_Light = 1 };")
     assert h.contains("enum { ExternalSource_MetalTexture = 0, ExternalSource_PixelBuffer = 1, ExternalSource_Surface = 2 };")
     assert h.contains("enum { PixelOrder_Rgba8 = 0, PixelOrder_Bgra8 = 1 };")
