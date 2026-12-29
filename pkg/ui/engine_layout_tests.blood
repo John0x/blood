@@ -81,10 +81,13 @@ test "host memo compares bytes, fonts and wrap widths exactly and never answers 
         let long = "The tail of a label wider than the short-span cache must never be confused with a matching prefix."
         assert long.len > 96
         label(mut v, long, body)
-        for _ in 0..2u64 {
+        for turn in 0..2u64 {
             ui.engine.place_host(v.decl, 1200.0, 160.0, sh, mut l)
-            assert l.all_probes() == 1
+            assert l.all_probes() == 1 - turn.to_u32()
         }
+        label(mut v, "The tail of a label wider than the short-span cache must never be confused with a matching prefix!", body)
+        ui.engine.place_host(v.decl, 1200.0, 160.0, sh, mut l)
+        assert l.all_probes() == 1
     }
 }
 
