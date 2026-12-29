@@ -190,6 +190,8 @@ typedef struct MacShell {
     int32_t            ev_h_16;
     // Latched only by live shells (!s->headless): on_icon_ready returns early on headless shells.
     bool               repaint_pending;
+    // Nothing of the window can be seen (covered, minimized, on another Space). Main thread only.
+    bool               covered;
     bool               queued_resize_synthetic;
     HostEvent      inbox[INBOX_CAP];
     uint32_t           inbox_head;
@@ -2353,6 +2355,16 @@ static void notify_fullscreen_transition_failed(uint64_t handle, NSWindow *windo
         self.shellHandle, window, @UI_MAC_WINDOW_DID_FAIL_TO_EXIT_FULLSCREEN_NOTIFICATION
     );
 }
+- (void)windowDidChangeOcclusionState:(NSNotification *)n {
+    (void)n;
+    BORROW_SHELL(s, self.shellHandle);
+    if (!s || !s->window) return;
+    bool covered = (s->window.occlusionState & NSWindowOcclusionStateVisible) == 0;
+    if (covered == s->covered) return;
+    s->covered = covered;
+    // What wasn't presented meanwhile is now.
+    if (!covered) on_icon_ready(s);
+}
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
     NSWindow *win = nil;
@@ -4070,6 +4082,12 @@ uint64_t blood_ui_present_frame(
     bool on_main = [NSThread isMainThread];
     bool caller_sync_tx = ((flags & UI_PRESENT_SYNC_TX) != 0) && on_main;
 
+    // macOS hands a window that can't be seen no drawable: asking for one holds the main thread up
+    // for a second. `windowDidChangeOcclusionState:` has it painted once it's seen again.
+    if (!offscreen_only && s->covered && !s->headless) {
+        set_display_link_active(s, false);
+        return 0;
+    }
     if (!offscreen_only) set_display_link_active(s, any_active);
 
     uint32_t qn = (uint32_t)(quad_count < UINT32_MAX ? quad_count : UINT32_MAX);
