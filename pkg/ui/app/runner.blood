@@ -380,6 +380,7 @@ pub struct Runner<WinId, Msg> {
     priv open_errs: Vec<ui.app.OpenError<WinId>>
     priv quit_policy: ui.app.QuitPolicy = .LastWindowClosed
     priv idle_wait_ms: u64 = ui.app.DEFAULT_IDLE_WAIT_MS
+    priv waited_ns: u64 = 0u64
     priv next_win_seq: u64 = 1u64
     priv last_now_ns: u64 = 0u64
     priv host_clock_ns: u64 = 0u64
@@ -673,6 +674,9 @@ pub fn Runner.now_ns<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> u64 {
 
 @budget(max_heap_allocs: 0)
 pub fn Runner.open_count<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> u64 { r.live.len() }
+
+/// How long the last `Runner.next` waited for events: what else it took went into drawing and updates.
+pub fn Runner.waited_ns<WinId, Msg>(r: ui.app.Runner<WinId, Msg>) -> u64 { r.waited_ns }
 
 pub fn Runner.sample_clock<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) needs { ui.WindowHost } {
     if has_open_host(r) || r.live.len() == 0u64 {
@@ -2182,6 +2186,7 @@ priv fn queue_due_timer_ticks<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, host
 /// sibling starves), and begins routing queued events.
 pub fn Runner.poll_and_begin_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost } {
     r.fired_fds.clear()
+    r.waited_ns = 0u64
     r.quit_req = false
     let use_host_clock = has_open_host(r) || r.live.len() == 0u64
     if !(r.carried_quit_seq != 0u64 && r.live.len() == 1u64 && r.live[0u64].seq == r.carried_quit_seq && (r.quit_policy is .Ask) && (kind_close_policy(r.live[0u64].spec.kind) is .Ask) && (live_close_msg_idx(r, 0u64) is .None) && !(r.sh.quit_msg is .None)) {
@@ -2211,6 +2216,7 @@ pub fn Runner.poll_and_begin_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut
     if use_host_clock { let _ = sample_host_clock(mut r) }
     let wait_ms = compute_wait_ms(r)
     r.wake_now_flag = false
+    let polled_at = if use_host_clock { ui.WindowHost.now_ns() } else { 0u64 }
     let wn = r.live.len()
     if wn > 0u64 {
         ensure_ev_buf(mut r, wn)
@@ -2273,6 +2279,7 @@ pub fn Runner.poll_and_begin_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut
     } else if !r.headless && wait_ms > 0u64 {
         ui.WindowHost.wait(wait_ms)
     }
+    if use_host_clock { r.waited_ns = ui.WindowHost.now_ns().saturating_sub(polled_at) }
     // On hosts without watch_fd (or before any window opens), surface unattached FD wakes so
     // shell fd callbacks continue making progress.
     surface_degraded_wakes(mut r)
