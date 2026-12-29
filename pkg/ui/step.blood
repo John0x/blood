@@ -133,6 +133,15 @@ namespace ui
 @derive(Eq, Copy)
 enum HostClip { Local, Deferred, Wrote, Read, Rejected }
 
+/// How often the pointer moved onto a control that answers it (`Scene.answers_pointer`), and
+/// pressed one with its left button. They only go up: what they grew by since the last look is
+/// new. Content that moves under a resting pointer doesn't count.
+@derive(Copy, Eq, Show)
+pub struct Touches {
+    pub entered: u64 = 0u64
+    pub pressed: u64 = 0u64
+}
+
 /// One window: its slab, its `Ephemera`, its moving values, and the frame its inputs have
 /// asked for so far. `now_ns` is the next frame's present time; `shown_ns` the last painted one's.
 pub struct Scene<Msg> {
@@ -164,6 +173,8 @@ pub struct Scene<Msg> {
     /// True iff the latest `Input.Key` ran a binding, was taken by an `on_input` handler or did
     /// something built in, so a host can leave a key nobody wanted (such as Android's Back) to the system.
     pub key_handled: bool = false
+    /// What the pointer did to controls that answer it, for a host to mark on the trackpad (`Window.haptic`).
+    pub touches: ui.Touches = ui.Touches {}
     /// Hosts that map system Back to Escape can dismiss without switching to keyboard focus.
     pub escape_keeps_pointer_focus: bool = false
     /// Field id whose native platform text overlay has painted its first frame
@@ -440,6 +451,34 @@ pub fn Scene.node_count<Msg>(w: ui.Scene<Msg>) -> u64 {
 @budget(max_heap_allocs: 0)
 pub fn Scene.hovered<Msg>(w: ui.Scene<Msg>) -> ui.Id {
     w.eph.hover
+}
+
+/// Whether the control `id` answers the pointer: it has a click or a drag, or it looks different
+/// while hovered. A disabled control doesn't, nor does a field or a container that only listens.
+@budget(max_heap_allocs: 0)
+pub fn Scene.answers_pointer<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    if id.is_none() || w.control(id) is .None { return false }
+    let .Some(node) = w.slab.v.decl.find(id) else { return false }
+    let ix = node.to_u64()
+    if w.slab.v.decl.msg[ix] is .Some(_) || w.drag_rect_for(id.bits) is .Some(_) { return true }
+    let st = w.slab.v.decl.styles[w.slab.v.decl.style[ix].to_u64()]
+    (st.hover_bg.is_some() && st.hover_bg != st.bg)
+        || (st.hover_border.is_some() && st.hover_border != st.border)
+        || (st.hover_color.is_some() && st.hover_color != st.color)
+        || (st.hover_opacity.is_some() && st.hover_opacity != .Some(st.opacity))
+}
+
+/// Internal to `pkg/ui`: counts the pointer having moved onto the hovered control. Not while a
+/// button is held: that's a drag passing over it.
+@budget(max_heap_allocs: 0)
+fn note_entered<Msg>(mut w: ui.Scene<Msg>) {
+    if w.eph.press.is_none() && w.eph.input_grip is .None && w.answers_pointer(w.eph.hover) { w.touches.entered += 1u64 }
+}
+
+/// Internal to `pkg/ui`: counts a left press on the control `id`.
+@budget(max_heap_allocs: 0)
+fn note_pressed<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) {
+    if w.answers_pointer(id) { w.touches.pressed += 1u64 }
 }
 
 /// Returns the currently focused control `Id`, or `Id.none()` when none is focused.
@@ -2446,6 +2485,7 @@ priv fn update_hover_for_input<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, x:
     // A container can handle Move while the child keeps its own hover style.
     let moved = w.eph.hover_to(ui.pick_hover_id(w, x, y))
     if moved {
+        ui.note_entered(mut w)
         d.need = d.need.join(if ui.scene_reads_hover(w) {
             ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
         } else {
@@ -3228,6 +3268,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                 }
                 .DownLeft { grip, x, y } => {
                     if handled {
+                        if w.pick(.Control, x, y) is .Some(p) { ui.note_pressed(mut w, ui.Id { bits: p.target.owner.key }) }
                         let p = accept_input_down(mut d, mut w, grip, x, y, move reply)
                         if !(p is .Done) { return p }
                     } else {
@@ -4308,6 +4349,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             w.eph.pointer_x = x
             w.eph.pointer_y = y
             let moved = w.eph.hover_to(pick_hover_id(w, x, y))
+            if moved { note_entered(mut w) }
             let hover_need = if moved && scene_reads_hover(w) {
                 ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Msg }
             } else {
@@ -4347,6 +4389,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
             let keep = ui.engine.prior_field_sel(w, id)
             w.eph.grip = picked
             w.eph.grip_serial = serial
+            note_pressed(mut w, id)
             let pressed = w.eph.press_to(id)
             let was_ptr = w.eph.pointer_focus
             let focused = focus_button(mut w.eph, id)
