@@ -1,0 +1,48 @@
+/// The heights `View.keep_height` asked for. `draw` runs before layout and can't keep anything, so
+/// the book remembers how high each box came out, and travels with whichever `View` draws next.
+namespace ui.engine
+
+/// After this many layouts a height nobody asked for since is forgotten.
+priv const KEPT_LAYOUTS: u64 = 1024
+
+@derive(Copy)
+struct HeightMark { node: u32, id: ui.Id, key: u64 }
+
+pub struct HeightBook {
+    /// What was asked for or laid out lately, and before that.
+    late: std.Map<u64, f32> = std.Map.new<u64, f32>()
+    early: std.Map<u64, f32> = std.Map.new<u64, f32>()
+    /// The boxes of this draw to measure once they're laid out.
+    marks: Vec<ui.engine.HeightMark> = []
+    /// Counts layouts: tells the book in use from the other view's.
+    laid: u64 = 0
+}
+
+fn HeightBook.find(mut b: ui.engine.HeightBook, key: u64) -> Option<f32> {
+    if b.late.lookup(key) is .Some(h) { return .Some(h) }
+    let .Some(h) = b.early.lookup(key) else { return .None }
+    b.late.insert(key, h)
+    .Some(h)
+}
+
+/// Takes the marked boxes' heights from the layout; true when one is lower than it was, so that what
+/// `draw` left out for the room it took may show now.
+fn HeightBook.take(mut b: ui.engine.HeightBook, d: ui.engine.Decl, laid: ui.engine.Laid) -> bool {
+    if b.marks.is_empty() { return false }
+    b.laid += 1
+    if b.laid % KEPT_LAYOUTS == 0 {
+        b.early = std.mem.replace(mut b.late, std.Map.new<u64, f32>())
+    }
+    let shrank = false
+    for m in b.marks {
+        let i = m.node.to_u64()
+        // A scope that failed gave its nodes' places to others.
+        if i >= d.len() || d.id[i] != m.id { continue }
+        let h = laid.target[i].h
+        let was = b.find(m.key)
+        if was == .Some(h) { continue }
+        if was is .Some(before) && h < before - 0.5 { shrank = true }
+        b.late.insert(m.key, h)
+    }
+    shrank
+}
