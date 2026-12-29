@@ -953,6 +953,13 @@ test "HostMemo keeps texts longer than the inline limit, matched byte for byte" 
     assert memo.find_long(1, text, font, .Some(120.0)) is .None
     memo.record_long(0, other, font, .None, ink)
     assert memo.longs.len() == 1 && memo.find_long(0, other, font, .None) == .Some(ink)
+    // A longer one doesn't fit there; the next slot's stays as it is.
+    memo.record_long(1, text[0..200], font, .None, ink)
+    let longer: [u8; 400] = [99u8; 400]
+    memo.record_long(0, longer, font, .None, ink)
+    assert memo.find_long(0, longer, font, .None) == .Some(ink) && memo.find_long(1, text[0..200], font, .None) == .Some(ink)
+    memo.record_long(0, text[0..120], font, .None, ink)
+    assert memo.find_long(0, text[0..120], font, .None) == .Some(ink) && memo.find_long(0, longer, font, .None) is .None
 }
 
 priv const ULP_ALPHA: f32 = 48.873500824

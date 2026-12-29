@@ -9,6 +9,9 @@ priv const HOST_MEMO_MAX_BYTES: u64 = 96u64
 /// Longer texts (paragraphs, outputs) are kept apart, as many and as long as this.
 priv const HOST_LONG_SLOTS: u64 = 512u64
 priv const HOST_LONG_MAX_BYTES: u64 = 16_384u64
+/// Room for their bytes, made once so frames allocate nothing, and the most they may grow to.
+priv const HOST_LONG_ROOM: u64 = 65_536u64
+priv const HOST_LONG_MOST: u64 = 2_097_152u64
 
 /// Deterministic text system backing cached `HostMemo` and `MemoLayout` entries.
 /// `OutlineText` metrics compare by raw IEEE-754 bits so `-0.0` vs `+0.0` and
@@ -48,12 +51,16 @@ struct HostProbe {
     bytes: [u8; 96] = [0u8; 96]
 }
 
-/// `HostProbe` of a text longer than `HOST_MEMO_MAX_BYTES`.
+/// `HostProbe` of a text longer than `HOST_MEMO_MAX_BYTES`: its bytes are `HostMemo.long_bytes`
+/// from `at` on, where it has `room`.
+@derive(Copy)
 struct HostLongProbe {
     font: ui.Font
     width: Option<f32>
     ink: GlyphMetrics
-    bytes: Vec<u8>
+    at: u64
+    len: u64
+    room: u64
 }
 
 @inline(always)
@@ -68,6 +75,7 @@ struct HostMemo {
     source: Option<ui.engine.HostText> = .None
     entries: Vec<HostProbe> = []
     longs: Vec<HostLongProbe> = []
+    long_bytes: Vec<u8> = []
     next_long: u64 = HOST_LONG_SLOTS
     limit: u64
     next: u64
@@ -87,7 +95,10 @@ priv fn host_memo_begin_host(mut m: HostMemo, text: ui.engine.HostText) {
     if combine_layout_source(m.source, m.outline) != .Some(.Host(text)) {
         m.entries.clear()
         m.longs.clear()
+        m.long_bytes.clear()
         m.entries.reserve(m.limit)
+        m.longs.reserve(HOST_LONG_SLOTS)
+        m.long_bytes.reserve(HOST_LONG_ROOM)
         m.source = .Some(text)
         m.outline = .None
     }
@@ -101,6 +112,7 @@ priv fn host_memo_begin_outline(mut m: HostMemo, text: ui.OutlineText) {
     if combine_layout_source(m.source, m.outline) != .Some(.Outline(text)) {
         m.entries.clear()
         m.longs.clear()
+        m.long_bytes.clear()
         m.source = .None
         m.outline = .Some(text)
     }
@@ -157,23 +169,38 @@ fn HostMemo.record(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width
     if slot < m.entries.len() { m.entries[slot] = item } else { m.entries.push(item) }
 }
 
+priv fn long_bytes_of(m: HostMemo, slot: u64) -> [u8] {
+    let p = m.longs[slot]
+    m.long_bytes.view_of()[p.at..p.at + p.len]
+}
+
 fn HostMemo.find_long(m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>) -> Option<GlyphMetrics> {
     if slot < m.longs.len() && m.longs[slot].font == font && m.longs[slot].width == width
-        && std.bytes.eq(m.longs[slot].bytes.view_of(), bytes) {
+        && std.bytes.eq(long_bytes_of(m, slot), bytes) {
         return .Some(m.longs[slot].ink)
     }
     .None
 }
 
+/// A slot keeps its place while its texts fit there; else it gets a new one at the end. Full of
+/// places left behind, it starts over.
 fn HostMemo.record_long(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>, ink: GlyphMetrics) {
-    if slot >= m.longs.len() {
-        m.longs.push(HostLongProbe { font, width, ink, bytes: bytes.to_vec() })
+    if m.long_bytes.len() + bytes.len > HOST_LONG_MOST {
+        m.longs.clear()
+        m.long_bytes.clear()
+        m.next_long = 0
         return
     }
-    m.longs[slot].font = font
-    m.longs[slot].width = width
-    m.longs[slot].ink = ink
-    m.longs[slot].bytes = bytes.to_vec()
+    let item = HostLongProbe { font, width, ink, at: m.long_bytes.len(), len: bytes.len, room: bytes.len }
+    if slot < m.longs.len() && bytes.len <= m.longs[slot].room {
+        item.at = m.longs[slot].at
+        item.room = m.longs[slot].room
+        // Only its width changes while that's animated.
+        if !std.bytes.eq(long_bytes_of(m, slot), bytes) { m.long_bytes.copy_from_slice(item.at, bytes, 0, bytes.len) }
+    } else {
+        for b in bytes { m.long_bytes.push(b) }
+    }
+    if slot < m.longs.len() { m.longs[slot] = item } else { m.longs.push(item) }
 }
 
 /// Equivalent to place_host_text(..., sh.host_text(), ...), reusing short measurements
