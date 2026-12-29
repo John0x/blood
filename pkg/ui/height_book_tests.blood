@@ -1,0 +1,65 @@
+/// `View.keep_height`: rows left out by how high they were.
+namespace ui.height_book_tests
+
+@derive(Eq, Show, Copy)
+enum Say { None }
+
+@derive(Copy)
+struct Rows { first_h: f32 = 30.0, skip: bool = false, keep: bool = true }
+
+fn draw_rows(s: Rows, mut v: ui.View<Say>) {
+    v.col("all", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let known = v.kept_height(ui.key("first"))
+        if s.skip && known is .Some(h) { v.spacer("gap", .Fill, .Fixed(h)) } else {
+            v.col("first", ui.Box { w: .Fill, h: .Hug }) { mut v => v.spacer("in", .Fill, .Fixed(s.first_h)) }
+            if s.keep { v.keep_height(ui.key("first")) }
+        }
+        v.spacer("last", .Fill, .Fixed(10.0))
+    }
+}
+
+fn update_rows(mut s: Rows, move _msg: Say, move cmds: ui.Cmds<Say>) -> ui.Cmds<Say> { move cmds }
+
+fn frame(mut w: ui.Scene<Say>, mut s: Rows, at_ms: u64) {
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Tick { now_ns: at_ms * 1_000_000 }, draw_rows, update_rows)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_rows)
+}
+
+fn last_y(w: ui.Scene<Say>) -> f32 { w.slab.laid.target[w.slab.laid.target.len() - 1].y }
+
+test "a row left out keeps its place by the height it had" {
+    let (w, s) = (ui.Scene.open<Say>(16, 200.0, 200.0), Rows {})
+    frame(mut w, mut s, 1)
+    assert last_y(w) == 30.0
+    s.skip = true
+    // Its height is still known long after it was last drawn.
+    for i in 0..3000u64 {
+        w.invalidate()
+        frame(mut w, mut s, 2 + i)
+    }
+    assert w.node_count() == 3 && last_y(w) == 30.0
+}
+
+test "a height nobody keeps isn't known" {
+    let (w, s) = (ui.Scene.open<Say>(16, 200.0, 200.0), Rows { keep: false, skip: true })
+    for i in 0..3u64 {
+        w.invalidate()
+        frame(mut w, mut s, 1 + i)
+    }
+    assert w.node_count() == 4
+}
+
+test "a kept box that got lower has the next frame drawn anew, one that grew doesn't" {
+    let (w, s) = (ui.Scene.open<Say>(16, 200.0, 200.0), Rows {})
+    frame(mut w, mut s, 1)
+    assert !w.wants_frame_now()
+    for (h, again) in [(50.0f32, false), (20.0f32, true)] {
+        s.first_h = h
+        w.invalidate()
+        frame(mut w, mut s, 2)
+        assert w.wants_frame_now() == again
+    }
+    frame(mut w, mut s, 3)
+    assert !w.wants_frame_now()
+}
