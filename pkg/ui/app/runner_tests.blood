@@ -279,6 +279,35 @@ test "Runner.next and ui.app.run accept non-Copy state and message types" {
     }
 }
 
+test "wake_every and wake_fd end the wait without sending or drawing anything" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(0u64)
+        let c = Counter {}
+        // What this turn has: how often it drew, how often it was told.
+        let drawn: u64 = 0u64
+        for turn in 0u64..6u64 {
+            let cont = r.next(
+                mut c,
+                { _c, mut sh =>
+                    sh.window(.Main, "Main", 320.0, 200.0)
+                    sh.wake_every("poll", std.time.nanos(1))
+                    sh.wake_fd(-1i32)
+                },
+                { _w, c, mut v => drawn += 1u64; counter_draw(c, mut v) },
+                multi_on,
+            )
+            assert cont
+            if turn == 1u64 { drawn = 0u64 }
+        }
+        assert c.n == 0i64 && drawn == 0u64
+        r.invalidate_all()
+        let _ = r.next(mut c, { _c, mut sh => sh.window(.Main, "Main", 320.0, 200.0) }, { _w, c, mut v => drawn += 1u64; counter_draw(c, mut v) }, multi_on)
+        assert drawn > 0u64
+    }
+}
+
 test "WindowInfo is Copy with w, h, scale, focused and Shell matches the Notes call site" {
     let info = ui.WindowInfo { w: 800.0, h: 600.0, scale: 2.0, focused: true }
     let copied = info

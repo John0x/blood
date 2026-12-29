@@ -937,6 +937,24 @@ test "HostMemo records exact 96-byte probes allocation-free and cacheable_probe 
     assert memo.entries.cap() == reserved_capacity
 }
 
+test "HostMemo keeps texts longer than the inline limit, matched byte for byte" {
+    let text: [u8; 300] = [97u8; 300]
+    let other = text
+    other[299] = 'b'
+    let font = ui.Font {}
+    let ink = ui.engine.GlyphMetrics { w: 1300.0, h: 16.0, base: 12.0, cap: 9.0 }
+    let memo = ui.engine.HostMemo.new(4u64)
+    memo.record_long(0, text, font, .Some(120.0), ink)
+    assert memo.find_long(0, text, font, .Some(120.0)) == .Some(ink)
+    assert memo.find_long(0, other, font, .Some(120.0)) is .None
+    assert memo.find_long(0, text[0..299], font, .Some(120.0)) is .None
+    assert memo.find_long(0, text, font, .None) is .None
+    assert memo.find_long(0, text, ui.Font { size_pt: 18.0 }, .Some(120.0)) is .None
+    assert memo.find_long(1, text, font, .Some(120.0)) is .None
+    memo.record_long(0, other, font, .None, ink)
+    assert memo.longs.len() == 1 && memo.find_long(0, other, font, .None) == .Some(ink)
+}
+
 priv const ULP_ALPHA: f32 = 48.873500824
 priv const ULP_BETA: f32 = 48.515998840
 priv const ULP_GAMMA: f32 = 39.773498535

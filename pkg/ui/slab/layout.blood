@@ -457,9 +457,8 @@ fn probe<T: TextSystem>(decl: Decl, i: u64, t: T, mut laid: Laid, width: Option<
     let slot = laid.memo.next
     let len = decl.text_len[i].to_u64()
     let font = layout_font(decl, i)
-    if slot >= laid.memo.limit || !cacheable_probe(decl, i) {
-        return measure_ink(decl, i, font, t, mut laid, width)
-    }
+    if !cacheable_probe(decl, i) { return probe_long(decl, i, font, t, mut laid, width) }
+    if slot >= laid.memo.limit { return measure_ink(decl, i, font, t, mut laid, width) }
     let start = decl.text_at[i].to_u64()
     if start + len > decl.bytes.len() { return measure_ink(decl, i, font, t, mut laid, width) }
     let bytes = decl.bytes.view_of()[start..start + len]
@@ -467,6 +466,22 @@ fn probe<T: TextSystem>(decl: Decl, i: u64, t: T, mut laid: Laid, width: Option<
     if laid.memo.find(slot, bytes, font, width) is .Some(ink) { return ink }
     let ink = measure_ink(decl, i, font, t, mut laid, width)
     laid.memo.record(slot, bytes, font, width, ink)
+    ink
+}
+
+/// `probe` of a text too long for the inline slots.
+priv fn probe_long<T: TextSystem>(decl: Decl, i: u64, font: ui.Font, t: T, mut laid: Laid, width: Option<f32>) -> GlyphMetrics needs { HostTextOps } {
+    let slot = laid.memo.next_long
+    let start = decl.text_at[i].to_u64()
+    let len = decl.text_len[i].to_u64()
+    if slot >= HOST_LONG_SLOTS || len > HOST_LONG_MAX_BYTES || start + len > decl.bytes.len() {
+        return measure_ink(decl, i, font, t, mut laid, width)
+    }
+    let bytes = decl.bytes.view_of()[start..start + len]
+    laid.memo.next_long += 1
+    if laid.memo.find_long(slot, bytes, font, width) is .Some(ink) { return ink }
+    let ink = measure_ink(decl, i, font, t, mut laid, width)
+    laid.memo.record_long(slot, bytes, font, width, ink)
     ink
 }
 

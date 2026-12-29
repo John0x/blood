@@ -6,6 +6,10 @@ namespace ui.engine
 /// Maximum UTF-8 byte length stored inline in `HostProbe.bytes` and accepted by `HostMemo.record`.
 priv const HOST_MEMO_MAX_BYTES: u64 = 96u64
 
+/// Longer texts (paragraphs, outputs) are kept apart, as many and as long as this.
+priv const HOST_LONG_SLOTS: u64 = 512u64
+priv const HOST_LONG_MAX_BYTES: u64 = 16_384u64
+
 /// Deterministic text system backing cached `HostMemo` and `MemoLayout` entries.
 /// `OutlineText` metrics compare by raw IEEE-754 bits so `-0.0` vs `+0.0` and
 /// distinct `NaN` payloads never alias.
@@ -44,6 +48,14 @@ struct HostProbe {
     bytes: [u8; 96] = [0u8; 96]
 }
 
+/// `HostProbe` of a text longer than `HOST_MEMO_MAX_BYTES`.
+struct HostLongProbe {
+    font: ui.Font
+    width: Option<f32>
+    ink: GlyphMetrics
+    bytes: Vec<u8>
+}
+
 @inline(always)
 priv fn combine_layout_source(host: Option<ui.engine.HostText>, outline: Option<ui.OutlineText>) -> Option<LayoutSource> {
     match host {
@@ -55,6 +67,8 @@ priv fn combine_layout_source(host: Option<ui.engine.HostText>, outline: Option<
 struct HostMemo {
     source: Option<ui.engine.HostText> = .None
     entries: Vec<HostProbe> = []
+    longs: Vec<HostLongProbe> = []
+    next_long: u64 = HOST_LONG_SLOTS
     limit: u64
     next: u64
     /// Internal flag; kept unmarked with a default so external struct literals stay valid (sealed via `Laid.memo`).
@@ -72,29 +86,34 @@ priv fn active_host_memo_source(m: HostMemo) -> Option<LayoutSource> {
 priv fn host_memo_begin_host(mut m: HostMemo, text: ui.engine.HostText) {
     if combine_layout_source(m.source, m.outline) != .Some(.Host(text)) {
         m.entries.clear()
+        m.longs.clear()
         m.entries.reserve(m.limit)
         m.source = .Some(text)
         m.outline = .None
     }
     m.active = true
     m.next = 0
+    m.next_long = 0
 }
 
 @inline(always)
 priv fn host_memo_begin_outline(mut m: HostMemo, text: ui.OutlineText) {
     if combine_layout_source(m.source, m.outline) != .Some(.Outline(text)) {
         m.entries.clear()
+        m.longs.clear()
         m.source = .None
         m.outline = .Some(text)
     }
     m.active = true
     m.next = m.limit
+    m.next_long = HOST_LONG_SLOTS
 }
 
 @inline(always)
 priv fn host_memo_end(mut m: HostMemo) {
     m.active = false
     m.next = m.limit
+    m.next_long = HOST_LONG_SLOTS
 }
 
 fn HostMemo.new(cap: u64) -> HostMemo {
@@ -136,6 +155,25 @@ fn HostMemo.record(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width
     let item = HostProbe { font, width, ink, len: bytes.len.to_u32() }
     let _ = std.slice.copy_bytes(mut item.bytes, bytes)
     if slot < m.entries.len() { m.entries[slot] = item } else { m.entries.push(item) }
+}
+
+fn HostMemo.find_long(m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>) -> Option<GlyphMetrics> {
+    if slot < m.longs.len() && m.longs[slot].font == font && m.longs[slot].width == width
+        && std.bytes.eq(m.longs[slot].bytes.view_of(), bytes) {
+        return .Some(m.longs[slot].ink)
+    }
+    .None
+}
+
+fn HostMemo.record_long(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>, ink: GlyphMetrics) {
+    if slot >= m.longs.len() {
+        m.longs.push(HostLongProbe { font, width, ink, bytes: bytes.to_vec() })
+        return
+    }
+    m.longs[slot].font = font
+    m.longs[slot].width = width
+    m.longs[slot].ink = ink
+    m.longs[slot].bytes = bytes.to_vec()
 }
 
 /// Equivalent to place_host_text(..., sh.host_text(), ...), reusing short measurements
