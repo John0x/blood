@@ -298,7 +298,13 @@ namespace ui
 
 /// The two looks of the native glass behind a window (`NSGlassEffectView.style`).
 @repr(u32) @derive(Eq, Show, abi.C, Copy)
-pub enum GlassStyle { Regular, Clear }
+pub enum GlassStyle {
+    Regular
+    Clear
+    /// The frost is macOS's popover material rather than its HUD's: lighter in light mode, for a
+    /// window of frost alone (`glass_opacity` 0).
+    Popover
+}
 
 /// Whether native glass and frost are drawn for dark or light content.
 @repr(u32) @derive(Eq, Show, abi.C, Copy)

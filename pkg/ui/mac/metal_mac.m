@@ -73,6 +73,7 @@ _Static_assert((size_t)GLYPH_MAX_PX * (size_t)GLYPH_MAX_PX * 4u <= LARGE_GLYPH_B
 #define GLYPH_FALLBACK      (LARGE_GLYPH_CAP + 1)
 #define GLYPH_COLOR_BIT     0x8000u
 #define COLOR_GLYPH_KEY_BIT (1uLL << 50)
+#define GLYPH_INK_KEY_SHIFT 51
 #define ICON_ATLAS_INIT_SIZE 1024u
 #define ICON_ATLAS_MAX_SIZE  2048u
 #define GLYPH_HASH_SIZE   32768
@@ -314,7 +315,7 @@ typedef struct {
 } UiLastFrame;
 
 typedef enum {
-    PIPE_QUAD, PIPE_TRI, PIPE_GLYPH, PIPE_GLYPH_COLOR, PIPE_ICON, PIPE_STROKE, PIPE_IMAGE, PIPE_BLUR, PIPE_FROST, PIPE_COUNT
+    PIPE_QUAD, PIPE_TRI, PIPE_GLYPH, PIPE_GLYPH_COLOR, PIPE_ICON, PIPE_STROKE, PIPE_IMAGE, PIPE_BLUR, PIPE_FROST, PIPE_SCREEN, PIPE_COUNT
 } UiPipeline;
 
 // One retained snapshot per encode: a frame never mixes a reloaded shader with an old one.
@@ -633,9 +634,8 @@ struct UiMetal {
 
     // Reusable scratch buffers for glyph and icon rasterization
     uint8_t                    raster_buf[128 * 128];
-    // One persistent DeviceGray bitmap context for R8 glyph rasterization; regrown only when a
-    // glyph exceeds it, so steady-state misses allocate no color space, context or backing store.
-    CGColorSpaceRef            txb_gray_space;
+    // One persistent coverage-only bitmap context for R8 glyph rasterization; regrown only when a
+    // glyph exceeds it, so steady-state misses allocate no context or backing store.
     CGContextRef               txb_raster_ctx;
     uint8_t                   *txb_raster_buf;
     uint32_t                   txb_raster_w;
@@ -2668,21 +2668,14 @@ static bool glyph_stage_reserve(UiMetal *m, uint16_t w, uint16_t h, uint32_t bpp
     return true;
 }
 
-// Ensures the persistent DeviceGray bitmap context can hold a gw x gh glyph. Allocates its
-// color space, context and backing store once; a larger glyph regrows them, smaller glyphs reuse.
+// Ensures the persistent coverage-only bitmap context can hold a gw x gh glyph. Allocates its
+// context and backing store once; a larger glyph regrows them, smaller glyphs reuse.
 static bool txb_ensure_raster_scratch(UiMetal *m, uint32_t gw, uint32_t gh) {
     if (m->txb_raster_ctx && m->txb_raster_buf && m->txb_raster_w >= gw && m->txb_raster_h >= gh) return true;
     uint32_t nw = m->txb_raster_w > gw ? m->txb_raster_w : gw;
     uint32_t nh = m->txb_raster_h > gh ? m->txb_raster_h : gh;
     if (nw == 0 || nh == 0) return false;
     if (m->raster_scratch_fail_frame == m->glyph_frame_seq) return false;
-    if (!m->txb_gray_space) {
-        m->txb_gray_space = CGColorSpaceCreateDeviceGray();
-        if (!m->txb_gray_space) {
-            m->raster_scratch_fail_frame = m->glyph_frame_seq;
-            return false;
-        }
-    }
 #ifdef UI_METAL_TEST
     m->test_raster_scratch_attempts++;
     uint8_t *buf = m->test_fail_raster_scratch ? NULL : malloc((size_t)nw * (size_t)nh);
@@ -2693,7 +2686,7 @@ static bool txb_ensure_raster_scratch(UiMetal *m, uint32_t gw, uint32_t gh) {
         m->raster_scratch_fail_frame = m->glyph_frame_seq;
         return false;
     }
-    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)nw, (size_t)nh, 8, (size_t)nw, m->txb_gray_space, (CGBitmapInfo)kCGImageAlphaNone);
+    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)nw, (size_t)nh, 8, (size_t)nw, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
     if (!ctx) {
         free(buf);
         m->raster_scratch_fail_frame = m->glyph_frame_seq;
@@ -2787,13 +2780,19 @@ static inline bool glyph_col_has_ink(const uint8_t *scratch, size_t stride, int 
     return false;
 }
 
+// macOS's font smoothing thickens light text more than dark, in five steps of the ink's luminance.
+static inline uint8_t glyph_ink_step(const _Float16 premul[4]) {
+    float lum = 0.2126f * (float)premul[0] + 0.7152f * (float)premul[1] + 0.0722f * (float)premul[2];
+    return (uint8_t)lroundf(4.0f * fminf(fmaxf(lum / fmaxf((float)premul[3], 1e-6f), 0.0f), 1.0f));
+}
+
 static const AtlasEntry *atlas_lookup_or_raster(
-    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, bool is_color
+    UiMetal *m, CTFontRef font, uint32_t font_id, CGGlyph glyph, uint8_t subbin, bool is_color, uint8_t ink_step
 ) {
     if (!is_color && !m->atlas_tex) return NULL;
     if (font_id == 0u) return glyph_fallback(m);
-    // Exact collision-free 51-bit key: color (1) | monotonic font_id (32) | CGGlyph (16) | subpixel bin (2).
-    uint64_t key = (is_color ? COLOR_GLYPH_KEY_BIT : 0uLL) |
+    // Exact collision-free 54-bit key: ink step (3) | color (1) | monotonic font_id (32) | CGGlyph (16) | subpixel bin (2).
+    uint64_t key = (is_color ? COLOR_GLYPH_KEY_BIT : (uint64_t)ink_step << GLYPH_INK_KEY_SHIFT) |
                    ((uint64_t)font_id << 18) | ((uint64_t)glyph << 2) | (uint64_t)(subbin & 3u);
     uint64_t h = key;
     h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9uLL;
@@ -2931,7 +2930,9 @@ miss:;
         CGContextSetShouldSmoothFonts(ctx, true);
         CGContextSetShouldSubpixelPositionFonts(ctx, true);
         CGContextSetAllowsFontSubpixelPositioning(ctx, true);
-        CGContextSetGrayFillColor(ctx, 1.0, 1.0);
+        // Only coverage is kept; the ink picks how much the outlines thicken.
+        CGFloat ink = (CGFloat)lin_to_srgb_u8((float)ink_step * 0.25f) / 255.0;
+        CGContextSetRGBFillColor(ctx, ink, ink, ink, 1.0);
     }
     // The persistent bitmap can be taller than this glyph. Translate the glyph into its top
     // gh rows so packed rows match the old per-glyph context bit-for-bit.
@@ -3075,7 +3076,7 @@ static bool emit_glyph_inst(
         subbin = 0;
         floor_x = roundf(gx_px); // Integer placement matches the unshifted raster.
     }
-    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color);
+    const AtlasEntry *e = atlas_lookup_or_raster(m, rf, font_id, glyph, subbin, is_color, glyph_ink_step(col));
     if (!e || e->w == 0 || e->h == 0) return true;
 
     // At rest a glyph is the raster of its quarter-pixel bin on a whole pixel, and its
@@ -4996,6 +4997,11 @@ static id<MTLLibrary> source_library(id<MTLDevice> dev, const char *msl_src, siz
     return lib;
 }
 
+// fs_screen reads the pixel it replaces, which every Apple GPU can.
+static bool reads_target(id<MTLDevice> dev) {
+    return [dev supportsFamily:MTLGPUFamilyApple1];
+}
+
 // Startup, first use and live reload share the same entry points and blend contracts.
 static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, size_t cap) {
     static NSString *const names[PIPE_COUNT][2] = {
@@ -5008,6 +5014,7 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
         [PIPE_IMAGE]       = { @"image_vs", @"image_fs" },
         [PIPE_BLUR]        = { @"vs_fullscreen", @"fs_blur" },
         [PIPE_FROST]       = { @"vs_frosted", @"fs_frosted" },
+        [PIPE_SCREEN]      = { @"vs_fullscreen", @"fs_screen" },
     };
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = [p->library newFunctionWithName:names[pass][0]];
@@ -5019,7 +5026,7 @@ static bool build_pipeline(UiMetalPipelines *p, UiPipeline pass, char *diag, siz
 
     MTLRenderPipelineColorAttachmentDescriptor *color = pd.colorAttachments[0];
     color.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
-    if (pass != PIPE_BLUR) {
+    if (pass != PIPE_BLUR && pass != PIPE_SCREEN) {
         // Premultiplied source-over except for the dual-source mask of vibrancy
         // quads (punch a hole) and the alpha of a frosted composite.
         MTLBlendFactor dst = pass == PIPE_QUAD ? MTLBlendFactorOneMinusSource1Alpha : MTLBlendFactorOneMinusSourceAlpha;
@@ -5059,18 +5066,19 @@ static bool open_ui_pipelines(UiMetal *m, char *diag, size_t cap) {
     return p->library && build_pipeline(p, PIPE_QUAD, diag, cap);
 }
 
-// Reload validates all nine stages, including effects the current window hasn't used.
+// Reload validates every stage, including effects the current window hasn't used.
 static bool build_ui_pipelines(id<MTLDevice> dev, const char *src, size_t len,
                                UiMetalPipelines *out, char *diag, size_t cap) {
     out->library = source_library(dev, src, len, diag, cap);
     if (!out->library) return false;
     for (UiPipeline i = 0; i < PIPE_COUNT; i++) {
+        if (i == PIPE_SCREEN && !reads_target(dev)) continue;
         if (!build_pipeline(out, i, diag, cap)) return false;
     }
     return true;
 }
 
-static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMetalPipelines *out) {
+static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, bool screen, UiMetalPipelines *out) {
     const bool needed[PIPE_COUNT] = {
         [PIPE_TRI] = f->base_t_count || f->ov_t_count,
         [PIPE_GLYPH] = f->has_mono_glyphs,
@@ -5080,6 +5088,7 @@ static bool frame_pipelines(UiMetal *m, const UiLastFrame *f, bool frost, UiMeta
         [PIPE_IMAGE] = f->base_i_count || f->ov_i_count,
         [PIPE_BLUR] = frost,
         [PIPE_FROST] = frost,
+        [PIPE_SCREEN] = screen,
     };
     pthread_mutex_lock(&m->pso_mu);
     *out = m->pipelines;
@@ -5771,6 +5780,12 @@ static inline void bind_target_px(id<MTLRenderCommandEncoder> enc, id<MTLTexture
     [enc setFragmentBytes:px length:sizeof(px) atIndex:4];
 }
 
+// The last draw of a pass onto the screen: its translucent pixels as the window server blends them.
+static void draw_screen_pass(id<MTLRenderCommandEncoder> enc, id<MTLRenderPipelineState> pso) {
+    [enc setRenderPipelineState:pso];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
 static bool encode_frame_passes(
     UiMetal *m,
     id<MTLCommandBuffer> cb,
@@ -5789,7 +5804,9 @@ static bool encode_frame_passes(
     bool split_overlay = overlay_tex != nil;
     // Skip cross-view blur when the overlay renders into its own transparent layer above sibling NSViews.
     bool frost = !split_overlay && !skip_overlay && f->frost_n && !target_tex.framebufferOnly;
-    if (!frame_pipelines(m, f, frost, &psos)) return false;
+    // A frame read back stays linear, as save_png and read_pixels take it.
+    bool screen = target_tex != m->offscreen_tex && reads_target(m->device);
+    if (!frame_pipelines(m, f, frost, screen, &psos)) return false;
     if (m->pso_mu_init) {
         pthread_mutex_lock(&m->pso_mu);
         mats = m->materials;
@@ -5852,6 +5869,7 @@ static bool encode_frame_passes(
         }
     }
     if (split_overlay) {
+        if (screen) draw_screen_pass(enc, psos.state[PIPE_SCREEN]);
         [enc endEncoding];
         enc = nil;
         MTLRenderPassDescriptor *orpd = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -5875,6 +5893,7 @@ static bool encode_frame_passes(
             f->ov_max_band, f->ov_band_mask, &m->slots[ri].ov_bands
         );
     }
+    if (screen) draw_screen_pass(enc, psos.state[PIPE_SCREEN]);
     [enc endEncoding];
 
     pthread_mutex_lock(&m->post_pass_mu);
@@ -7233,10 +7252,6 @@ void ui_metal_destroy(UiMetal *m) {
     }
     free(m->txb_raster_buf);
     m->txb_raster_buf = NULL;
-    if (m->txb_gray_space) {
-        CGColorSpaceRelease(m->txb_gray_space);
-        m->txb_gray_space = NULL;
-    }
     if (m->txb_color_raster_ctx) {
         CGContextRelease(m->txb_color_raster_ctx);
         m->txb_color_raster_ctx = NULL;

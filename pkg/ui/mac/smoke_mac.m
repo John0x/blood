@@ -397,7 +397,7 @@ static bool verify_shader_startup(void) {
     // Replaying the last submission with the source-compiled shader must match
     // the embedded library. Then an actual edit must change the replay.
     ok = ok && ui_metal_reload_shaders_from_source(m, ui_shaders_msl, sizeof(ui_shaders_msl) - 1, diag, sizeof(diag)) &&
-        ui_metal_test_pipeline_count(m) == 9 &&
+        ui_metal_test_pipeline_count(m) == 10 &&
         ui_metal_read_pixels(m, &after[0][0][0], sizeof(after)) == sizeof(after) &&
         memcmp(before, after, sizeof(before)) == 0;
     NSString *green = [NSString stringWithFormat:@"#define quad_fs old_quad_fs\n%s\n#undef quad_fs\n"
@@ -1430,25 +1430,27 @@ static bool verify_color_emoji(void) {
          ui_metal_render(m, NULL, 0, &tr, 1, (const uint8_t *)s, slen, NULL, 0, NULL, 0, false, 0) > 0 &&
          ui_metal_test_glyph_uploads(m) == up1;
 
-    // 3. Recolor the run to orange (#ff8800) and green (#00dc40): 0 new uploads, ASCII changes hue, emoji stay intact.
+    // 3. Recolor the run to orange (#ff8800) and green (#00dc40): both are thinned one way, so the
+    // letters upload once more between them and the emoji never do. ASCII changes hue, emoji stay intact.
     tr.rgba[0] = 255u; tr.rgba[1] = 136u; tr.rgba[2] = 0u; tr.rgba[3] = 255u;
     ok = ok &&
          ui_metal_render(m, NULL, 0, &tr, 1, (const uint8_t *)s, slen, NULL, 0, NULL, 0, false, 0) > 0 &&
-         ui_metal_read_pixels(m, px_orange, N) == N &&
-         ui_metal_test_glyph_uploads(m) == up1;
+         ui_metal_read_pixels(m, px_orange, N) == N;
+    uint64_t up2 = ui_metal_test_glyph_uploads(m);
+    ok = ok && up2 > up1 && up2 - up1 <= up1 - 4u;
 
     tr.rgba[0] = 0u; tr.rgba[1] = 220u; tr.rgba[2] = 64u; tr.rgba[3] = 255u;
     ok = ok &&
          ui_metal_render(m, NULL, 0, &tr, 1, (const uint8_t *)s, slen, NULL, 0, NULL, 0, false, 0) > 0 &&
          ui_metal_read_pixels(m, px_green, N) == N &&
-         ui_metal_test_glyph_uploads(m) == up1;
+         ui_metal_test_glyph_uploads(m) == up2;
 
     // 4. Half-opacity run (rgba[3] = 128): 0 new uploads, scales emoji alpha linearly.
     tr.rgba[0] = 255u; tr.rgba[1] = 136u; tr.rgba[2] = 0u; tr.rgba[3] = 128u;
     ok = ok &&
          ui_metal_render(m, NULL, 0, &tr, 1, (const uint8_t *)s, slen, NULL, 0, NULL, 0, false, 0) > 0 &&
          ui_metal_read_pixels(m, px_half, N) == N &&
-         ui_metal_test_glyph_uploads(m) == up1;
+         ui_metal_test_glyph_uploads(m) == up2;
 
     if (ok) {
         // Pixel X bands at 2x: [16, 116) = "orange", [122, 318) = "😀 👍🏽 🇫🇷 🍎", [322, 420) = "text".
@@ -1519,7 +1521,7 @@ static bool verify_color_emoji(void) {
              ui_metal_read_pixels(m, px_green, N) == N &&
              ui_metal_test_large_glyph_count(m) == 1u;
         uint64_t up_big = ui_metal_test_glyph_uploads(m);
-        ok = ok && up_big == up1 + 1u &&
+        ok = ok && up_big == up2 + 1u &&
              ui_metal_render(m, NULL, 0, &big, 1, (const uint8_t *)flag_s, sizeof(flag_s) - 1u, NULL, 0, NULL, 0, false, 0) > 0 &&
              ui_metal_test_glyph_uploads(m) == up_big;
         size_t big_blue = 0, big_red = 0;
@@ -1938,6 +1940,117 @@ static bool verify_glyph_atlas_clear(void) {
     return self.allowDrawable ? [super nextDrawable] : nil;
 }
 @end
+
+// Keeps the last frame it handed out, for a test to read what the window server would get.
+@interface SmokeReadableLayer : CAMetalLayer
+@property (nonatomic, strong) id<MTLTexture> shown;
+@end
+
+@implementation SmokeReadableLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    id<CAMetalDrawable> d = [super nextDrawable];
+    self.shown = d.texture;
+    return d;
+}
+@end
+
+static bool layer_pixel(SmokeReadableLayer *layer, uint32_t x, uint32_t y, uint8_t bgra[4]) {
+    id<MTLTexture> tex = layer.shown;
+    if (!tex) return false;
+    id<MTLBuffer> buf = [tex.device newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [[tex.device newCommandQueue] commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(x, y, 0) sourceSize:MTLSizeMake(1, 1, 1)
+                 toBuffer:buf destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:256];
+    [blit endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    memcpy(bgra, buf.contents, 4);
+    return cb.status == MTLCommandBufferStatusCompleted;
+}
+
+static bool near_u8(int a, int b) { return abs(a - b) <= 2; }
+
+// A translucent pixel on screen is its sRGB colour times its alpha, as the window server adds it to
+// what's behind; an opaque one is its colour. On the window's own layer and on the overlay's. The
+// same frame read back keeps its linear premultiplication.
+static bool verify_screen_colors(void) {
+    SmokeReadableLayer *base = [SmokeReadableLayer layer], *over = [SmokeReadableLayer layer];
+    UiMetal *m = ui_metal_create((__bridge void *)base, 64, 32, 1.0f, false);
+    if (!m) return false;
+    ui_metal_set_overlay_layer(m, (__bridge void *)over);
+    base.framebufferOnly = NO;
+    over.framebufferOnly = NO;
+    // White at 30%, opaque mid grey, and white at 30% on the overlay.
+    QuadInst q[3] = { quad(0, 0, 32, 32, 0.3f, 0.3f, 0.3f), quad(32, 0, 32, 32, 0.2140f, 0.2140f, 0.2140f), quad(0, 0, 32, 32, 0.3f, 0.3f, 0.3f) };
+    q[0].fill[3] = q[2].fill[3] = 0.3f;
+    q[2].flags = 4u;
+    uint8_t glass[4], solid[4], lifted[4], back[32][64][4];
+    bool ok = ui_metal_render(m, q, 3, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false, 0) > 0;
+    for (int i = 0; i < 2000 && ui_metal_gpu_fence(m, 0) != 0; i++) usleep(1000);
+    ok = ok && layer_pixel(base, 16, 16, glass) && layer_pixel(base, 48, 16, solid) && layer_pixel(over, 16, 16, lifted);
+    ok = ok && near_u8(glass[3], 77) && near_u8(glass[0], 77) && near_u8(lifted[3], 77) && near_u8(lifted[0], 77)
+        && solid[3] == 255 && near_u8(solid[0], 127);
+    ui_metal_set_overlay_layer(m, NULL);
+    ok = ok && ui_metal_render(m, q, 1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, false, 0) > 0
+        && ui_metal_read_pixels(m, &back[0][0][0], sizeof(back)) == sizeof(back) && near_u8(back[16][16][0], 149);
+    if (!ok) fprintf(stderr, "screen_colors failed: glass=%d/%d solid=%d/%d overlay=%d/%d back=%d\n", glass[0], glass[3], solid[0], solid[3], lifted[0], lifted[3], back[16][16][0]);
+    ui_metal_destroy(m);
+    return ok;
+}
+
+// The ink of "Workspace theme" in `ink` grey over its opposite, as CoreGraphics smooths it and as drawn here.
+static bool text_ink(uint8_t ink, double *native, double *drawn) {
+    enum { W = 300, H = 40 };
+    static uint8_t px[H][W][4];
+    const char *words = "Workspace theme";
+    uint8_t under = ink > 127 ? 0 : 255;
+    double span = (double)ink - under, sum = 0;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    CGContextSetRGBFillColor(ctx, under / 255.0, under / 255.0, under / 255.0, 1);
+    CGContextFillRect(ctx, CGRectMake(0, 0, W, H));
+    CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 26, NULL);
+    CGColorRef color = CGColorCreateSRGB(ink / 255.0, ink / 255.0, ink / 255.0, 1);
+    NSDictionary *attrs = @{ (__bridge id)kCTFontAttributeName: (__bridge id)font, (__bridge id)kCTForegroundColorAttributeName: (__bridge id)color };
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:@(words) attributes:attrs]);
+    CGContextSetTextPosition(ctx, 8, 12);
+    CTLineDraw(line, ctx);
+    CGContextFlush(ctx);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) sum += (px[y][x][0] - (double)under) / span;
+    *native = sum;
+    CFRelease(line); CGColorRelease(color); CFRelease(font); CGContextRelease(ctx);
+
+    UiMetal *m = ui_metal_create(NULL, W, H, 1.0f, true);
+    if (!m) return false;
+    float lin = under / 255.0f;
+    QuadInst q = quad(0, 0, W, H, lin, lin, lin);
+    q.radii = (blood_f16x4){ 0, 0, 0, 0 };
+    TextRun tr = run(8, 4, W - 16, H - 8, 0, (uint32_t)strlen(words), 26, 0);
+    tr.rgba[0] = tr.rgba[1] = tr.rgba[2] = ink;
+    tr.rgba[3] = 255;
+    bool ok = ui_metal_render(m, &q, 1, &tr, 1, (const uint8_t *)words, strlen(words), NULL, 0, NULL, 0, false, 0) > 0
+        && ui_metal_read_pixels(m, &px[0][0][0], sizeof(px)) == sizeof(px);
+    sum = 0;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) sum += (px[y][x][0] - (double)under) / span;
+    *drawn = sum;
+    ui_metal_destroy(m);
+    return ok;
+}
+
+// Dark text is as thin, and light text as thick, as macOS itself draws them.
+static bool verify_text_weight(void) {
+    const uint8_t inks[] = { 0, 46, 230, 255 };
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(inks); i++) {
+        double native = 0, drawn = 0;
+        bool fits = text_ink(inks[i], &native, &drawn) && fabs(drawn / native - 1.0) < 0.04;
+        if (!fits) fprintf(stderr, "text_weight failed: ink=%d native=%.0f drawn=%.0f\n", inks[i], native, drawn);
+        ok = ok && fits;
+    }
+    return ok;
+}
 
 typedef struct {
     atomic_int count;
@@ -5013,6 +5126,9 @@ int main(int argc, char **argv) {
             bool ime_repeat = ui_shell_test_ime_repeat();
             bool modal_budget = ui_shell_test_modal_present_no_glyph_budget();
             bool color_emoji = verify_color_emoji();
+            bool screen_colors = verify_screen_colors();
+            bool text_weight = verify_text_weight();
+            printf("screen_colors=%s text_weight=%s\n", screen_colors ? "ok" : "FAILED", text_weight ? "ok" : "FAILED");
             printf("label_changes=%s font_concurrency=%s\n", labels ? "ok" : "FAILED", fonts_mt ? "ok" : "FAILED");
             printf("metal_trace=%s sym_scale=%s icon_clip=%s img_replay=%s atlas_clear=%s overlay_lifecycle=%s ov_alloc=%d frac_clip=%s async_wakes=%s glyph_budget=%s icon_wake=%s ime_repeat=%s modal_budget=%s color_emoji=%s\n",
                    trace ? "ok" : "FAILED", sym_scale ? "ok" : "FAILED",
@@ -5022,7 +5138,7 @@ int main(int argc, char **argv) {
                    glyph_budget ? "ok" : "FAILED", icon_wake ? "ok" : "FAILED",
                    ime_repeat ? "ok" : "FAILED", modal_budget ? "ok" : "FAILED",
                    color_emoji ? "ok" : "FAILED");
-            return shaders && growth && system_mono && labels && fonts_mt && trace && sym_scale && icon_clip && img_replay && atlas_clear && glyph_budget && overlay && frac_clip && async_wakes && icon_wake && ime_repeat && modal_budget && color_emoji ? 0 : 1;
+            return shaders && growth && system_mono && labels && fonts_mt && trace && sym_scale && icon_clip && img_replay && atlas_clear && glyph_budget && overlay && frac_clip && async_wakes && icon_wake && ime_repeat && modal_budget && color_emoji && screen_colors && text_weight ? 0 : 1;
         }
     }
 #endif
