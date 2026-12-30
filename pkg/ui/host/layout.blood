@@ -9,9 +9,8 @@ priv const HOST_MEMO_MAX_BYTES: u64 = 96u64
 /// Longer texts (paragraphs, outputs) are kept apart, as many and as long as this.
 priv const HOST_LONG_SLOTS: u64 = 512u64
 priv const HOST_LONG_MAX_BYTES: u64 = 16_384u64
-/// Room for their bytes, made once so frames allocate nothing, and the most they may grow to.
-priv const HOST_LONG_ROOM: u64 = 65_536u64
-priv const HOST_LONG_MOST: u64 = 2_097_152u64
+/// Room for their bytes, made once and never grown: layout may not allocate.
+priv const HOST_LONG_ROOM: u64 = 1_048_576u64
 
 /// Deterministic text system backing cached `HostMemo` and `MemoLayout` entries.
 /// `OutlineText` metrics compare by raw IEEE-754 bits so `-0.0` vs `+0.0` and
@@ -97,8 +96,7 @@ priv fn host_memo_begin_host(mut m: HostMemo, text: ui.engine.HostText) {
         m.longs.clear()
         m.long_bytes.clear()
         m.entries.reserve(m.limit)
-        m.longs.reserve(HOST_LONG_SLOTS)
-        m.long_bytes.reserve(HOST_LONG_ROOM)
+        m.reserve_long()
         m.source = .Some(text)
         m.outline = .None
     }
@@ -169,6 +167,11 @@ fn HostMemo.record(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width
     if slot < m.entries.len() { m.entries[slot] = item } else { m.entries.push(item) }
 }
 
+fn HostMemo.reserve_long(mut m: HostMemo) {
+    m.longs.reserve(HOST_LONG_SLOTS)
+    m.long_bytes.reserve(HOST_LONG_ROOM)
+}
+
 priv fn long_bytes_of(m: HostMemo, slot: u64) -> [u8] {
     let p = m.longs[slot]
     m.long_bytes.view_of()[p.at..p.at + p.len]
@@ -182,17 +185,18 @@ fn HostMemo.find_long(m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width:
     .None
 }
 
-/// A slot keeps its place while its texts fit there; else it gets a new one at the end. Full of
-/// places left behind, it starts over.
+/// A slot keeps its place while its texts fit there; else it gets a new one at the end. When
+/// there's no room left there, it starts over, without this text.
 fn HostMemo.record_long(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>, ink: GlyphMetrics) {
-    if m.long_bytes.len() + bytes.len > HOST_LONG_MOST {
+    let fits = slot < m.longs.len() && bytes.len <= m.longs[slot].room
+    if !fits && m.long_bytes.len() + bytes.len > HOST_LONG_ROOM {
         m.longs.clear()
         m.long_bytes.clear()
         m.next_long = 0
         return
     }
     let item = HostLongProbe { font, width, ink, at: m.long_bytes.len(), len: bytes.len, room: bytes.len }
-    if slot < m.longs.len() && bytes.len <= m.longs[slot].room {
+    if fits {
         item.at = m.longs[slot].at
         item.room = m.longs[slot].room
         // Only its width changes while that's animated.
