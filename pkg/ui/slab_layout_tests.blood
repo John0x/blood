@@ -942,6 +942,35 @@ test "HostMemo records exact 96-byte probes allocation-free and cacheable_probe 
     assert memo.entries.cap() == reserved_capacity
 }
 
+/// Lays out `frames` frames of `count` long texts, each frame's longer than the last one's.
+@budget(max_heap_allocs: 0)
+priv fn long_texts_pass(mut memo: ui.engine.HostMemo, text: [u8], frames: u64, count: u64, ink: ui.engine.GlyphMetrics) {
+    let font = ui.Font {}
+    for frame in 0u64..frames {
+        memo.next_long = 0
+        for i in 0u64..count {
+            let bytes = text[0..200u64 + frame * 37u64 + i]
+            let slot = memo.next_long
+            assert slot <= memo.longs.len()
+            memo.next_long += 1
+            if memo.find_long(slot, bytes, font, .None) is .Some(_) { continue }
+            memo.record_long(slot, bytes, font, .None, ink)
+            // A text that found no room isn't kept; the next one is the first again.
+            assert memo.next_long == 0 || memo.find_long(slot, bytes, font, .None) == .Some(ink)
+        }
+    }
+}
+
+test "HostMemo takes any number of long texts in the room it made at first" {
+    let text = std.Vec.filled<u8>(16_384u64, 97u8)
+    let ink = ui.engine.GlyphMetrics { w: 1300.0, h: 16.0, base: 12.0, cap: 9.0 }
+    let memo = ui.engine.HostMemo.new(4u64)
+    memo.reserve_long()
+    let (texts, bytes) = (memo.longs.cap(), memo.long_bytes.cap())
+    long_texts_pass(mut memo, text.view_of(), 400u64, 500u64, ink)
+    assert memo.longs.cap() == texts && memo.long_bytes.cap() == bytes
+}
+
 test "HostMemo keeps texts longer than the inline limit, matched byte for byte" {
     let text: [u8; 300] = [97u8; 300]
     let other = text
